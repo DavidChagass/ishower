@@ -41,4 +41,14 @@ class WalletTransaction {
           DateTime.now(),
     );
   }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'amount_cents': amountCents,
+      'type': type,
+      'reference_id': referenceId,
+      'created_at': createdAt.toIso8601String(),
+    };
+  }
 }

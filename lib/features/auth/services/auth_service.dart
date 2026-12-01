@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -8,6 +9,7 @@ import '../models/user_session.dart';
 
 class AuthService {
   static const String _prefSessionKey = 'ishower_mobile_session_v1';
+  static String _txCacheKey(String userId) => 'ishower_cached_txs_v1_$userId';
   static final AuthService _instance = AuthService._internal();
   factory AuthService() => _instance;
 
@@ -47,7 +49,7 @@ class AuthService {
         return;
       }
       sessionNotifier.value = restored;
-      await refreshSession();
+      unawaited(refreshSession());
     } catch (_) {
       // Ignore invalid/unavailable storage
     }
@@ -245,13 +247,68 @@ class AuthService {
     throw Exception((body['error'] ?? 'Falha ao registrar recarga PIX.').toString());
   }
 
+  Future<void> adjustLocalBalance(double deltaReais) async {
+    final current = sessionNotifier.value;
+    if (current == null) return;
+    current.balance = (current.balance + deltaReais).clamp(0.0, 9999999.0);
+    walletVersion.value++;
+    await _persistSession(current);
+  }
+
+  Future<void> recordLocalTransaction(WalletTransaction tx) async {
+    final current = sessionNotifier.value;
+    if (current == null || current.userId.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final existing = await _loadCachedTransactions(current.userId);
+      final updated = [tx, ...existing.where((t) => t.id != tx.id)];
+      await prefs.setString(
+        _txCacheKey(current.userId),
+        jsonEncode(updated.map((t) => t.toJson()).toList()),
+      );
+      walletVersion.value++;
+    } catch (_) {
+      // Ignore in test environments without storage
+    }
+  }
+
+  Future<List<WalletTransaction>> _loadCachedTransactions(String userId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_txCacheKey(userId));
+      if (raw == null || raw.isEmpty) return [];
+      final decoded = jsonDecode(raw) as List<dynamic>;
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(WalletTransaction.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _saveCachedTransactions(
+    String userId,
+    List<WalletTransaction> txs,
+  ) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _txCacheKey(userId),
+        jsonEncode(txs.map((t) => t.toJson()).toList()),
+      );
+    } catch (_) {
+      // Ignore cache persistence errors
+    }
+  }
+
   Future<List<WalletTransaction>> fetchTransactions() async {
     final current = sessionNotifier.value;
     if (current == null || current.token.isEmpty) {
       return [];
     }
 
-    http.Response response;
+    http.Response? response;
     try {
       response = await ApiService.sendRequest(
         (client) => client.get(
@@ -260,19 +317,30 @@ class AuthService {
         ),
       );
     } catch (_) {
-      throw Exception('Não foi possível carregar o extrato no momento.');
+      response = null;
     }
 
-    if (response.statusCode == 200) {
+    if (response != null && response.statusCode == 200) {
       final List<dynamic> data = jsonDecode(response.body);
-      return data
+      final txs = data
           .whereType<Map<String, dynamic>>()
           .map(WalletTransaction.fromJson)
           .toList();
-    } else if (response.statusCode == 401) {
+      await _saveCachedTransactions(current.userId, txs);
+      ApiService.isUsingOfflineCacheNotifier.value = false;
+      return txs;
+    } else if (response != null && response.statusCode == 401) {
       logout();
       throw Exception('Sua sessão expirou. Entre novamente.');
     }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.containsKey(_txCacheKey(current.userId))) {
+        ApiService.isUsingOfflineCacheNotifier.value = true;
+        return await _loadCachedTransactions(current.userId);
+      }
+    } catch (_) {}
 
     throw Exception('Não foi possível carregar o extrato no momento.');
   }

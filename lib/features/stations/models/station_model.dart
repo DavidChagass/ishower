@@ -24,6 +24,16 @@ class StationServiceItem {
       active: (json['active'] as bool?) ?? true,
     );
   }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'description': description,
+      'price_cents': priceCents,
+      'active': active,
+    };
+  }
 }
 
 class Station {
@@ -31,6 +41,7 @@ class Station {
   final String name;
   final String address;
   final double distance;
+  final bool hasMeasuredDistance;
   final double price;
   final bool isAvailable;
   final double lat;
@@ -46,6 +57,7 @@ class Station {
     required this.name,
     required this.address,
     required this.distance,
+    this.hasMeasuredDistance = false,
     required this.price,
     required this.isAvailable,
     required this.lat,
@@ -60,6 +72,30 @@ class Station {
     ],
     this.services = const [],
   });
+
+  Station copyWith({
+    double? distance,
+    bool? hasMeasuredDistance,
+    bool? isAvailable,
+    double? price,
+  }) {
+    return Station(
+      id: id,
+      name: name,
+      address: address,
+      distance: distance ?? this.distance,
+      hasMeasuredDistance: hasMeasuredDistance ?? this.hasMeasuredDistance,
+      price: price ?? this.price,
+      isAvailable: isAvailable ?? this.isAvailable,
+      lat: lat,
+      lng: lng,
+      operatingHours: operatingHours,
+      maxShowerMinutes: maxShowerMinutes,
+      cleaningDuration: cleaningDuration,
+      availableTimeSlots: availableTimeSlots,
+      services: services,
+    );
+  }
 
   factory Station.fromJson(Map<String, dynamic> json) {
     final rawPrice = json['price'];
@@ -79,11 +115,15 @@ class Station {
             .toList()
         : <StationServiceItem>[];
 
+    final parsedDistance = (json['distance'] as num?)?.toDouble() ?? 0.0;
+
     return Station(
       id: (json['id'] ?? '').toString(),
       name: (json['name'] ?? json['trade_name'] ?? '').toString(),
       address: (json['address'] ?? '').toString(),
-      distance: (json['distance'] as num?)?.toDouble() ?? 2.5,
+      distance: parsedDistance,
+      hasMeasuredDistance:
+          (json['has_measured_distance'] as bool?) ?? (parsedDistance > 0),
       price: parsedPrice,
       isAvailable: (json['is_available'] ?? json['active'] ?? true) as bool,
       lat: (json['lat'] as num?)?.toDouble() ?? -19.9333,
@@ -100,5 +140,27 @@ class Station {
             ],
       services: parsedServices,
     );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'trade_name': name,
+      'address': address,
+      'distance': distance,
+      'has_measured_distance': hasMeasuredDistance,
+      'price': price,
+      'price_cents': (price * 100).round(),
+      'is_available': isAvailable,
+      'active': isAvailable,
+      'lat': lat,
+      'lng': lng,
+      'operating_hours': operatingHours,
+      'max_shower_minutes': maxShowerMinutes,
+      'cleaning_duration': cleaningDuration,
+      'time_slots': availableTimeSlots,
+      'services': services.map((s) => s.toJson()).toList(),
+    };
   }
 }

@@ -101,11 +101,15 @@ class _CheckoutViewState extends State<CheckoutView> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            _paymentMethod == 'pix'
-                ? 'Reserva confirmada! Pagamento PIX validado em fase de testes.'
-                : 'Reserva confirmada com saldo da carteira (validado em fase de testes).',
+            newOrder.pendingSync
+                ? 'Modo offline: reserva #${newOrder.textCode} salva no aparelho e na fila de sincronização!'
+                : _paymentMethod == 'pix'
+                    ? 'Reserva confirmada! Pagamento PIX validado em fase de testes.'
+                    : 'Reserva confirmada com saldo da carteira (validado em fase de testes).',
           ),
-          backgroundColor: AppColors.statusAvailable,
+          backgroundColor: newOrder.pendingSync
+              ? AppColors.accentGold
+              : AppColors.statusAvailable,
         ),
       );
     } catch (e) {

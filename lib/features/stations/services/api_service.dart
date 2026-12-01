@@ -5,11 +5,15 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../auth/services/auth_service.dart';
 import '../models/station_model.dart';
+import 'location_service.dart';
 
 enum BackendConnectionStatus { online, checking, waking, offline }
 
 class ApiService {
   static const String _prefApiUrlKey = 'ishower_api_base_url_v1';
+  static const String _prefStationsCacheKey = 'ishower_cached_stations_v1';
+  static const String _prefStationsSyncAtKey =
+      'ishower_cached_stations_sync_at_v1';
   static const String defaultBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
     defaultValue: 'https://ishower-back.onrender.com/api/v1',
@@ -30,6 +34,18 @@ class ApiService {
   static final ValueNotifier<BackendConnectionStatus> backendStatusNotifier =
       ValueNotifier<BackendConnectionStatus>(BackendConnectionStatus.checking);
   static final ValueNotifier<int> wakingSecondsNotifier = ValueNotifier<int>(0);
+  static final ValueNotifier<bool> isUsingOfflineCacheNotifier =
+      ValueNotifier<bool>(false);
+  static final ValueNotifier<DateTime?> lastSyncAtNotifier =
+      ValueNotifier<DateTime?>(null);
+
+  static final List<VoidCallback> _onlineListeners = [];
+
+  static void addOnlineListener(VoidCallback listener) {
+    if (!_onlineListeners.contains(listener)) {
+      _onlineListeners.add(listener);
+    }
+  }
 
   static int _pendingRequests = 0;
   static Future<bool>? _inFlightHealthCheck;
@@ -40,6 +56,10 @@ class ApiService {
       final saved = prefs.getString(_prefApiUrlKey);
       if (saved != null && saved.trim().isNotEmpty) {
         _baseUrl = _normalizeBaseUrl(saved);
+      }
+      final rawSyncAt = prefs.getString(_prefStationsSyncAtKey);
+      if (rawSyncAt != null && rawSyncAt.isNotEmpty) {
+        lastSyncAtNotifier.value = DateTime.tryParse(rawSyncAt);
       }
     } catch (_) {
       // Ignore in test environments without plugin channel
@@ -98,8 +118,15 @@ class ApiService {
 
     try {
       final response = await requestFn(_client).timeout(timeout);
+      final wasNotOnline =
+          backendStatusNotifier.value != BackendConnectionStatus.online;
       backendStatusNotifier.value = BackendConnectionStatus.online;
       wakingSecondsNotifier.value = 0;
+      if (wasNotOnline && _onlineListeners.isNotEmpty) {
+        for (final listener in List<VoidCallback>.from(_onlineListeners)) {
+          Future.microtask(listener);
+        }
+      }
       return response;
     } catch (e) {
       if (_pendingRequests <= 1 || e is TimeoutException) {
@@ -160,7 +187,115 @@ class ApiService {
     return headers;
   }
 
-  Future<List<Station>> fetchAvailableStations() async {
+  static Future<List<Station>> _loadCachedStations() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefStationsCacheKey);
+      if (raw == null || raw.isEmpty) return [];
+      final decoded = jsonDecode(raw) as List<dynamic>;
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(Station.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static Future<void> _saveCachedStations(
+    List<Station> incoming, {
+    required bool replaceAll,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      List<Station> toStore;
+      if (replaceAll) {
+        toStore = incoming;
+      } else {
+        final existing = await _loadCachedStations();
+        final byId = <String, Station>{
+          for (final s in existing) s.id: s,
+        };
+        for (final s in incoming) {
+          byId[s.id] = s;
+        }
+        toStore = byId.values.toList();
+      }
+      await prefs.setString(
+        _prefStationsCacheKey,
+        jsonEncode(toStore.map((s) => s.toJson()).toList()),
+      );
+      final now = DateTime.now();
+      lastSyncAtNotifier.value = now;
+      await prefs.setString(_prefStationsSyncAtKey, now.toIso8601String());
+    } catch (_) {
+      // Ignore cache persistence errors
+    }
+  }
+
+  static List<Station> _filterCachedStations(
+    List<Station> cached, {
+    String? scopedStationId,
+    double? lat,
+    double? lng,
+    double? radiusKm,
+    String? query,
+    bool? availableOnly,
+    int limit = 20,
+  }) {
+    final hasCoords = lat != null && lng != null;
+    final cleanQuery = query?.trim().toLowerCase() ?? '';
+
+    var items = cached.map((s) {
+      if (!hasCoords) return s;
+      final km = distanceKmBetween(lat, lng, s.lat, s.lng);
+      final roundedKm = (km * 10).roundToDouble() / 10.0;
+      return s.copyWith(distance: roundedKm, hasMeasuredDistance: true);
+    }).where((s) {
+      if (scopedStationId != null &&
+          scopedStationId.isNotEmpty &&
+          s.id != scopedStationId) {
+        return false;
+      }
+      if (availableOnly == true && !s.isAvailable) {
+        return false;
+      }
+      if (hasCoords && radiusKm != null && radiusKm > 0 && s.distance > radiusKm) {
+        return false;
+      }
+      if (cleanQuery.isNotEmpty) {
+        final matchesName = s.name.toLowerCase().contains(cleanQuery);
+        final matchesAddr = s.address.toLowerCase().contains(cleanQuery);
+        final matchesService = s.services.any(
+          (srv) => srv.name.toLowerCase().contains(cleanQuery),
+        );
+        if (!matchesName && !matchesAddr && !matchesService) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+
+    if (hasCoords) {
+      items.sort((a, b) => a.distance.compareTo(b.distance));
+    } else {
+      items.sort((a, b) => a.name.compareTo(b.name));
+    }
+    if (limit > 0 && items.length > limit) {
+      items = items.sublist(0, limit);
+    }
+    return items;
+  }
+
+  Future<List<Station>> fetchAvailableStations({
+    double? lat,
+    double? lng,
+    double? radiusKm,
+    String? query,
+    bool? availableOnly,
+    int limit = 20,
+    int offset = 0,
+  }) async {
     final session = AuthService().currentSession;
     final scopedStationId =
         (session != null &&
@@ -169,32 +304,89 @@ class ApiService {
             ? session.stationId
             : null;
 
-    http.Response response;
-    try {
-      response = await sendRequest(
-        (client) => client.get(
-          Uri.parse('$baseUrl/stations'),
-          headers: buildAuthHeaders(),
-        ),
-      );
-    } catch (_) {
-      throw Exception(
-        'Não foi possível conectar ao servidor. Caso o back-end esteja inativo, aguarde alguns segundos e toque em Reconectar.',
-      );
+    final hasCoords = lat != null && lng != null;
+    final cleanQuery = query?.trim() ?? '';
+    final queryParams = <String, String>{};
+    if (hasCoords) {
+      queryParams['lat'] = lat.toStringAsFixed(6);
+      queryParams['lng'] = lng.toStringAsFixed(6);
+      if (radiusKm != null && radiusKm > 0) {
+        queryParams['radius_km'] = radiusKm.toString();
+      }
+    }
+    if (cleanQuery.isNotEmpty) {
+      queryParams['q'] = cleanQuery;
+    }
+    if (availableOnly == true) {
+      queryParams['active'] = 'true';
+    }
+    if (limit > 0) {
+      queryParams['limit'] = limit.toString();
+    }
+    if (offset > 0) {
+      queryParams['offset'] = offset.toString();
     }
 
-    if (response.statusCode == 200) {
+    final uri = Uri.parse('$baseUrl/stations').replace(
+      queryParameters: queryParams.isEmpty ? null : queryParams,
+    );
+
+    http.Response? response;
+    Object? requestError;
+    try {
+      response = await sendRequest(
+        (client) => client.get(uri, headers: buildAuthHeaders()),
+      );
+    } catch (e) {
+      requestError = e;
+    }
+
+    if (response != null && response.statusCode == 200) {
       final List<dynamic> data = jsonDecode(response.body);
-      final stations = data
+      var stations = data
           .whereType<Map<String, dynamic>>()
           .map(Station.fromJson)
+          .map(
+            (s) => hasCoords
+                ? s.copyWith(hasMeasuredDistance: true)
+                : s,
+          )
           .toList();
+
       if (scopedStationId != null && scopedStationId.isNotEmpty) {
-        return stations.where((s) => s.id == scopedStationId).toList();
+        stations = stations.where((s) => s.id == scopedStationId).toList();
       }
+
+      final isUnfilteredCatalog = cleanQuery.isEmpty &&
+          availableOnly != true &&
+          (radiusKm == null || radiusKm <= 0) &&
+          offset == 0 &&
+          (scopedStationId == null || scopedStationId.isEmpty);
+      await _saveCachedStations(stations, replaceAll: isUnfilteredCatalog);
+      isUsingOfflineCacheNotifier.value = false;
       return stations;
     }
 
+    final cached = await _loadCachedStations();
+    if (cached.isNotEmpty) {
+      isUsingOfflineCacheNotifier.value = true;
+      return _filterCachedStations(
+        cached,
+        scopedStationId: scopedStationId,
+        lat: lat,
+        lng: lng,
+        radiusKm: radiusKm,
+        query: cleanQuery,
+        availableOnly: availableOnly,
+        limit: limit,
+      );
+    }
+
+    if (requestError != null) {
+      throw Exception(
+        'Não foi possível conectar ao servidor e ainda não há postos salvos localmente.',
+      );
+    }
     throw Exception('Não foi possível carregar os postos no momento.');
   }
 
@@ -241,7 +433,9 @@ class ApiService {
 
     if (response.statusCode == 200) {
       final Map<String, dynamic> data = jsonDecode(response.body);
-      return Station.fromJson(data);
+      final updated = Station.fromJson(data);
+      await _saveCachedStations([updated], replaceAll: false);
+      return updated;
     } else if (response.statusCode == 401) {
       AuthService().logout();
       throw Exception('Sua sessão expirou. Entre novamente.');

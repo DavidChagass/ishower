@@ -84,11 +84,13 @@ class QrCodeSheet extends StatelessWidget {
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
-                order.status.toUpperCase(),
+                order.pendingSync
+                    ? '${order.status.toUpperCase()} · OFFLINE (AGUARDANDO SYNC)'
+                    : order.status.toUpperCase(),
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
-                  color: statusColor,
+                  color: order.pendingSync ? AppColors.accentGold : statusColor,
                 ),
               ),
             ),

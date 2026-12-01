@@ -1,18 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/backend_status_banner.dart';
+import '../../admin/views/admin_view.dart';
 import '../../auth/models/user_session.dart';
 import '../../auth/services/auth_service.dart';
+import '../../orders/services/order_service.dart';
+import '../../orders/views/orders_view.dart';
+import '../../schedules/views/schedules_view.dart';
 import '../../wallet/views/wallet_profile_view.dart';
 import '../models/station_model.dart';
 import '../services/api_service.dart';
+import '../services/location_service.dart';
 import 'widgets/station_grid.dart';
 import 'widgets/station_map.dart';
-import '../../admin/views/admin_view.dart';
-import '../../schedules/views/schedules_view.dart';
-import '../../orders/services/order_service.dart';
-import '../../orders/views/orders_view.dart';
 
 class HomeView extends StatefulWidget {
   final UserSession? session;
@@ -25,28 +28,122 @@ class HomeView extends StatefulWidget {
 
 class _HomeViewState extends State<HomeView> {
   final ApiService _apiService = ApiService();
-  late Future<List<Station>> _stationsFuture;
+  final LocationService _locationService = LocationService();
 
   int _currentTabIndex = 0;
+
+  List<Station> _stations = [];
+  bool _loadingStations = true;
+  String? _stationsError;
+
+  UserLocationSnapshot? _locationSnapshot;
+  bool _loadingLocation = false;
+  double? _selectedRadiusKm = 50.0;
+  String _searchQuery = '';
+  bool _onlyAvailable = false;
+  int _fetchSeq = 0;
+
+  bool get _isStaffSession {
+    final active = widget.session ?? AuthService().currentSession;
+    return active?.isStaff ?? false;
+  }
 
   @override
   void initState() {
     super.initState();
-    _stationsFuture = _apiService.fetchAvailableStations();
+    if (!_isStaffSession) {
+      unawaited(_initDriverFeed());
+      unawaited(OrderService().loadCachedOrders());
+    }
+  }
+
+  Future<void> _initDriverFeed() async {
+    final cached = await LocationService.loadCachedCoordinates();
+    if (!mounted) return;
+    if (cached.lat != null && cached.lng != null) {
+      setState(() {
+        _locationSnapshot = UserLocationSnapshot(
+          lat: cached.lat,
+          lng: cached.lng,
+          fromCache: true,
+          state: LocationPermissionState.cachedOnly,
+          statusMessage: 'Usando última localização salva',
+        );
+      });
+    }
+
+    unawaited(_fetchStations());
+    await _refreshLocation(requestPermission: true, onlyReloadIfCoordsChanged: true);
+  }
+
+  Future<void> _refreshLocation({
+    bool requestPermission = true,
+    bool onlyReloadIfCoordsChanged = false,
+  }) async {
+    if (!mounted) return;
+    final prev = _locationSnapshot;
+    setState(() => _loadingLocation = true);
+
+    final snap = await _locationService.getActiveLocation(
+      requestPermission: requestPermission,
+    );
+    if (!mounted) return;
+
+    final coordsChanged =
+        snap.lat != prev?.lat || snap.lng != prev?.lng;
+    setState(() {
+      _locationSnapshot = snap;
+      _loadingLocation = false;
+    });
+
+    if (!onlyReloadIfCoordsChanged || coordsChanged) {
+      await _fetchStations();
+    }
+  }
+
+  Future<void> _fetchStations() async {
+    final seq = ++_fetchSeq;
+    if (mounted) {
+      setState(() {
+        _loadingStations = true;
+        _stationsError = null;
+      });
+    }
+
+    final hasCoords = _locationSnapshot?.hasCoordinates == true;
+    try {
+      final fetched = await _apiService.fetchAvailableStations(
+        lat: hasCoords ? _locationSnapshot!.lat : null,
+        lng: hasCoords ? _locationSnapshot!.lng : null,
+        radiusKm: hasCoords ? _selectedRadiusKm : null,
+        query: _searchQuery,
+        availableOnly: _onlyAvailable ? true : null,
+        limit: 20,
+      );
+      if (!mounted || seq != _fetchSeq) return;
+      setState(() {
+        _stations = fetched;
+        _loadingStations = false;
+        _stationsError = null;
+      });
+    } catch (e) {
+      if (!mounted || seq != _fetchSeq) return;
+      setState(() {
+        _loadingStations = false;
+        _stationsError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _reloadStations() async {
+    if (_isStaffSession) return;
+    await _fetchStations();
   }
 
   void _navigateToTab(int index) {
     setState(() {
       _currentTabIndex = index;
     });
-  }
-
-  Future<void> _reloadStations() async {
-    final future = _apiService.fetchAvailableStations();
-    setState(() {
-      _stationsFuture = future;
-    });
-    await future;
   }
 
   String _getTitle(bool isStaff) {
@@ -119,58 +216,60 @@ class _HomeViewState extends State<HomeView> {
           Expanded(
             child: isStaff
                 ? AdminView(onStationsChanged: _reloadStations)
-                : FutureBuilder<List<Station>>(
-                    future: _stationsFuture,
-                    builder: (context, snapshot) {
-                      if (snapshot.connectionState == ConnectionState.waiting) {
-                        return const Center(child: CircularProgressIndicator());
-                      } else if (snapshot.hasError) {
-                        final msg = snapshot.error
-                            .toString()
-                            .replaceFirst('Exception: ', '');
-                        return Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24.0),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  Icons.cloud_off_outlined,
-                                  size: 48,
-                                  color: AppColors.accentGold,
-                                ),
-                                const SizedBox(height: 12),
-                                Text(
-                                  msg,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: isDark
-                                        ? AppColors.textSecondary
-                                        : AppColors.lightTextSecondary,
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                ElevatedButton.icon(
-                                  onPressed: _reloadStations,
-                                  icon: const Icon(Icons.refresh, size: 18),
-                                  label: const Text('Tentar novamente'),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      }
-
-                      final stations = snapshot.data ?? [];
-
+                : ValueListenableBuilder<bool>(
+                    valueListenable: ApiService.isUsingOfflineCacheNotifier,
+                    builder: (context, usingOfflineCache, _) {
                       return IndexedStack(
                         index: _currentTabIndex,
                         children: [
                           StationGrid(
-                            stations: stations,
+                            stations: _stations,
+                            isLoading: _loadingStations,
+                            errorMessage: _stationsError,
+                            isUsingOfflineCache: usingOfflineCache,
+                            locationSnapshot: _locationSnapshot,
+                            isLoadingLocation: _loadingLocation,
+                            selectedRadiusKm: _selectedRadiusKm,
+                            searchQuery: _searchQuery,
+                            onlyAvailable: _onlyAvailable,
                             onRefresh: _reloadStations,
+                            onSearchChanged: (q) {
+                              setState(() => _searchQuery = q);
+                              unawaited(_fetchStations());
+                            },
+                            onAvailableOnlyChanged: (v) {
+                              setState(() => _onlyAvailable = v);
+                              unawaited(_fetchStations());
+                            },
+                            onRadiusChanged: (rad) {
+                              setState(() => _selectedRadiusKm = rad);
+                              unawaited(_fetchStations());
+                            },
+                            onClearFilters: () {
+                              setState(() {
+                                _searchQuery = '';
+                                _onlyAvailable = false;
+                                _selectedRadiusKm = null;
+                              });
+                              unawaited(_fetchStations());
+                            },
+                            onRequestLocation: () {
+                              unawaited(_refreshLocation(requestPermission: true));
+                            },
+                            onOpenLocationSettings: _locationSnapshot == null
+                                ? null
+                                : () {
+                                    unawaited(
+                                      _locationService.openSettingsForPermission(
+                                        _locationSnapshot!.state,
+                                      ),
+                                    );
+                                  },
                           ),
-                          StationMap(stations: stations),
+                          StationMap(
+                            stations: _stations,
+                            userLocation: _locationSnapshot,
+                          ),
                           const SchedulesView(embedded: true),
                           OrdersView(
                             embedded: true,

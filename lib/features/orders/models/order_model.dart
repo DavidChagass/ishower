@@ -12,6 +12,8 @@ class OrderModel {
   final String? scheduledTime;
   final DateTime? scheduledDate;
   final String? driverName;
+  final bool pendingSync;
+  final String? clientVoucherId;
 
   OrderModel({
     required this.id,
@@ -25,10 +27,41 @@ class OrderModel {
     this.scheduledTime = 'Entrada Imediata',
     this.scheduledDate,
     this.driverName,
+    this.pendingSync = false,
+    this.clientVoucherId,
   });
 
   bool get isActive => status.toLowerCase() == 'ativo';
   bool get isCancelled => status.toLowerCase() == 'cancelado';
+
+  String get _serverStatusCode {
+    switch (status.toLowerCase()) {
+      case 'ativo':
+        return 'PENDING';
+      case 'cancelado':
+        return 'CANCELLED';
+      default:
+        return 'USED';
+    }
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'station': station.toJson(),
+      'qr_code_data': qrCodeData,
+      'text_code': textCode,
+      'generated_at': date.toIso8601String(),
+      'extras': extras,
+      'total_price': totalPrice,
+      'total_amount_cents': (totalPrice * 100).round(),
+      'status': _serverStatusCode,
+      'scheduled_time': scheduledTime,
+      if (driverName != null) 'driver_name': driverName,
+      'pending_sync': pendingSync,
+      if (clientVoucherId != null) 'client_voucher_id': clientVoucherId,
+    };
+  }
 
   factory OrderModel.fromJson(Map<String, dynamic> json) {
     final rawStatus = (json['status'] ?? 'PENDING').toString().toUpperCase();
@@ -64,6 +97,7 @@ class OrderModel {
     final textCode = (json['text_code'] ?? json['id'] ?? '').toString();
     final qrCodeData = (json['qr_code_data'] ?? textCode).toString();
     final dName = (json['driver_name'] ?? '').toString();
+    final clientVId = (json['client_voucher_id'] ?? '').toString();
 
     return OrderModel(
       id: (json['id'] ?? '').toString(),
@@ -77,6 +111,8 @@ class OrderModel {
       status: mappedStatus,
       scheduledTime: (json['scheduled_time'] ?? 'Entrada Imediata').toString(),
       driverName: dName.isEmpty ? null : dName,
+      pendingSync: (json['pending_sync'] as bool?) ?? false,
+      clientVoucherId: clientVId.isEmpty ? null : clientVId,
     );
   }
 }

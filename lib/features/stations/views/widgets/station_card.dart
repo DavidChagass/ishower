@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../models/station_model.dart';
+import '../../services/location_service.dart';
 import '../../../orders/views/checkout_view.dart';
 import 'station_details_sheet.dart';
 
@@ -103,11 +104,19 @@ class StationCard extends StatelessWidget {
                     ),
                     Row(
                       children: [
-                        Icon(Icons.location_on_outlined, size: 13, color: textSub),
+                        Icon(
+                          station.hasMeasuredDistance
+                              ? Icons.near_me_outlined
+                              : Icons.location_on_outlined,
+                          size: 13,
+                          color: station.hasMeasuredDistance
+                              ? primaryBlue
+                              : textSub,
+                        ),
                         const SizedBox(width: 3),
                         Expanded(
                           child: Text(
-                            '${station.distance} km · ${station.operatingHours}',
+                            '${(station.hasMeasuredDistance || station.distance > 0) ? formatDistanceLabel(station.distance) : 'Sem GPS'} · ${station.operatingHours}',
                             style: TextStyle(color: textSub, fontSize: 11),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,

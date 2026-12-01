@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/custom_primary_button.dart';
@@ -21,19 +23,33 @@ class OrdersView extends StatefulWidget {
 
 class _OrdersViewState extends State<OrdersView> {
   final OrderService _orderService = OrderService();
+  final TextEditingController _searchController = TextEditingController();
+  Timer? _searchDebounce;
+
   String _statusFilter = 'todos'; // 'todos' | 'ativo' | 'usado' | 'cancelado'
+  String _searchQuery = '';
+  bool _loading = false;
 
   @override
   void initState() {
     super.initState();
     _orderService.ordersVersion.addListener(_onOrdersUpdated);
-    _refreshOrders();
+    unawaited(_initLoad());
   }
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
+    _searchController.dispose();
     _orderService.ordersVersion.removeListener(_onOrdersUpdated);
     super.dispose();
+  }
+
+  Future<void> _initLoad() async {
+    await _orderService.loadCachedOrders();
+    if (mounted) {
+      await _refreshOrders();
+    }
   }
 
   void _onOrdersUpdated() {
@@ -41,10 +57,30 @@ class _OrdersViewState extends State<OrdersView> {
   }
 
   Future<void> _refreshOrders() async {
-    await _orderService.fetchOrders();
+    if (mounted) setState(() => _loading = true);
+    await _orderService.fetchOrders(
+      status: _statusFilter == 'todos' ? null : _statusFilter,
+      query: _searchQuery,
+    );
     if (mounted) {
-      setState(() {});
+      setState(() => _loading = false);
     }
+  }
+
+  void _onStatusChanged(String status) {
+    setState(() => _statusFilter = status);
+    unawaited(_refreshOrders());
+  }
+
+  void _onSearchInput(String value) {
+    setState(() {});
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+      if (mounted) {
+        _searchQuery = value.trim();
+        unawaited(_refreshOrders());
+      }
+    });
   }
 
   Future<void> _confirmCancel(OrderModel order) async {
@@ -53,7 +89,9 @@ class _OrdersViewState extends State<OrdersView> {
       builder: (ctx) => AlertDialog(
         title: Text('Cancelar reserva #${order.textCode}?'),
         content: Text(
-          'A reserva no ${order.station.name} será cancelada e o valor será estornado para sua carteira iShower.',
+          order.pendingSync
+              ? 'Esta reserva offline será removida da fila local antes de ir ao servidor.'
+              : 'A reserva no ${order.station.name} será cancelada e o valor será estornado para sua carteira iShower.',
         ),
         actions: [
           TextButton(
@@ -95,106 +133,184 @@ class _OrdersViewState extends State<OrdersView> {
 
   @override
   Widget build(BuildContext context) {
-    final allOrders = _orderService.orders;
-    final filtered = allOrders.where((o) {
-      if (_statusFilter == 'todos') return true;
-      return o.status.toLowerCase() == _statusFilter;
-    }).toList();
+    final visibleOrders = _orderService.orders;
+    final pendingCount = _orderService.pendingSyncCount;
     final canPop = Navigator.canPop(context);
+    final hasFilters = _statusFilter != 'todos' || _searchQuery.isNotEmpty;
 
     final content = Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-          child: Row(
+          child: Column(
             children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
+              TextField(
+                controller: _searchController,
+                onChanged: _onSearchInput,
+                onSubmitted: (v) {
+                  _searchDebounce?.cancel();
+                  _searchQuery = v.trim();
+                  unawaited(_refreshOrders());
+                },
+                decoration: InputDecoration(
+                  hintText: 'Buscar por código (6 dígitos) ou posto...',
+                  prefixIcon: const Icon(Icons.search, size: 19),
+                  isDense: true,
+                  suffixIcon: _searchController.text.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: () {
+                            _searchDebounce?.cancel();
+                            _searchController.clear();
+                            _searchQuery = '';
+                            unawaited(_refreshOrders());
+                          },
+                        )
+                      : null,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          ChoiceChip(
+                            label: const Text('Todos'),
+                            selected: _statusFilter == 'todos',
+                            onSelected: (_) => _onStatusChanged('todos'),
+                          ),
+                          const SizedBox(width: 6),
+                          ChoiceChip(
+                            label: const Text('Ativos'),
+                            selected: _statusFilter == 'ativo',
+                            onSelected: (_) => _onStatusChanged('ativo'),
+                          ),
+                          const SizedBox(width: 6),
+                          ChoiceChip(
+                            label: const Text('Usados'),
+                            selected: _statusFilter == 'usado',
+                            onSelected: (_) => _onStatusChanged('usado'),
+                          ),
+                          const SizedBox(width: 6),
+                          ChoiceChip(
+                            label: const Text('Cancelados'),
+                            selected: _statusFilter == 'cancelado',
+                            onSelected: (_) => _onStatusChanged('cancelado'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.refresh),
+                    tooltip: 'Atualizar pedidos',
+                    onPressed: _refreshOrders,
+                  ),
+                ],
+              ),
+              if (pendingCount > 0) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: AppColors.accentGold.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: AppColors.accentGold.withValues(alpha: 0.35),
+                    ),
+                  ),
                   child: Row(
                     children: [
-                      ChoiceChip(
-                        label: Text('Todos (${allOrders.length})'),
-                        selected: _statusFilter == 'todos',
-                        onSelected: (_) => setState(() => _statusFilter = 'todos'),
+                      const Icon(
+                        Icons.sync_problem_outlined,
+                        size: 16,
+                        color: AppColors.accentGold,
                       ),
-                      const SizedBox(width: 6),
-                      ChoiceChip(
-                        label: const Text('Ativos'),
-                        selected: _statusFilter == 'ativo',
-                        onSelected: (_) => setState(() => _statusFilter = 'ativo'),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '$pendingCount reserva(s) na fila offline aguardando sincronização.',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.accentGold,
+                          ),
+                        ),
                       ),
-                      const SizedBox(width: 6),
-                      ChoiceChip(
-                        label: const Text('Usados'),
-                        selected: _statusFilter == 'usado',
-                        onSelected: (_) => setState(() => _statusFilter = 'usado'),
-                      ),
-                      const SizedBox(width: 6),
-                      ChoiceChip(
-                        label: const Text('Cancelados'),
-                        selected: _statusFilter == 'cancelado',
-                        onSelected: (_) => setState(() => _statusFilter = 'cancelado'),
+                      TextButton(
+                        onPressed: () async {
+                          final synced = await _orderService.syncPendingOrders();
+                          if (synced > 0) {
+                            await _refreshOrders();
+                          }
+                        },
+                        child: const Text('Sincronizar'),
                       ),
                     ],
                   ),
                 ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.refresh),
-                tooltip: 'Atualizar pedidos',
-                onPressed: _refreshOrders,
-              ),
+              ],
             ],
           ),
         ),
+        if (_loading && visibleOrders.isNotEmpty)
+          const LinearProgressIndicator(minHeight: 2),
         Expanded(
-          child: filtered.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24.0),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(
-                          Icons.qr_code_2_rounded,
-                          size: 56,
-                          color: Colors.grey,
+          child: _loading && visibleOrders.isEmpty
+              ? const Center(child: CircularProgressIndicator())
+              : visibleOrders.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24.0),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(
+                              Icons.qr_code_2_rounded,
+                              size: 56,
+                              color: Colors.grey,
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              hasFilters
+                                  ? 'Nenhuma reserva encontrada neste filtro.'
+                                  : 'Nenhum pedido realizado ainda.',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.grey,
+                                fontSize: 15,
+                              ),
+                            ),
+                            const SizedBox(height: 18),
+                            if (widget.onExploreStations != null && !hasFilters)
+                              CustomPrimaryButton(
+                                height: 44,
+                                text: 'Ver Chuveiros Próximos',
+                                icon: Icons.shower,
+                                onPressed: widget.onExploreStations,
+                              ),
+                          ],
                         ),
-                        const SizedBox(height: 14),
-                        Text(
-                          allOrders.isEmpty
-                              ? 'Nenhum pedido realizado ainda.'
-                              : 'Nenhuma reserva encontrada neste filtro.',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.grey, fontSize: 15),
-                        ),
-                        const SizedBox(height: 18),
-                        if (widget.onExploreStations != null && allOrders.isEmpty)
-                          CustomPrimaryButton(
-                            height: 44,
-                            text: 'Ver Chuveiros Próximos',
-                            icon: Icons.shower,
-                            onPressed: widget.onExploreStations,
-                          ),
-                      ],
+                      ),
+                    )
+                  : RefreshIndicator(
+                      onRefresh: _refreshOrders,
+                      child: ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+                        itemCount: visibleOrders.length,
+                        itemBuilder: (context, index) {
+                          final order = visibleOrders[index];
+                          return OrderListTile(
+                            order: order,
+                            onCancel:
+                                order.isActive ? () => _confirmCancel(order) : null,
+                          );
+                        },
+                      ),
                     ),
-                  ),
-                )
-              : RefreshIndicator(
-                  onRefresh: _refreshOrders,
-                  child: ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
-                    itemCount: filtered.length,
-                    itemBuilder: (context, index) {
-                      final order = filtered[index];
-                      return OrderListTile(
-                        order: order,
-                        onCancel: order.isActive ? () => _confirmCancel(order) : null,
-                      );
-                    },
-                  ),
-                ),
         ),
       ],
     );
