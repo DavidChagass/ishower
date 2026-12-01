@@ -191,6 +191,19 @@ class _HomeViewState extends State<HomeView> {
           ],
         ),
         actions: [
+          if (!isStaff)
+            IconButton(
+              icon: Icon(
+                Icons.refresh,
+                color: isDark ? AppColors.buttonSky : AppColors.primary,
+              ),
+              tooltip: 'Atualizar localização e postos',
+              onPressed: (_loadingLocation || _loadingStations)
+                  ? null
+                  : () {
+                      unawaited(_refreshLocation(requestPermission: true));
+                    },
+            ),
           IconButton(
             icon: Icon(
               isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,

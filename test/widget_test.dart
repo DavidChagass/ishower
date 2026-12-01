@@ -435,6 +435,10 @@ void main() {
       expect(find.text('QR Code'), findsOneWidget);
       expect(find.text('Carteira'), findsOneWidget);
 
+      // Without GPS permission, missing-location alert MUST appear
+      expect(find.textContaining('Permissão de localização não concedida'), findsOneWidget);
+      expect(find.text('Ativar GPS'), findsOneWidget);
+
       // Theme toggle works cleanly
       await tester.tap(find.byIcon(Icons.light_mode_outlined));
       await tester.pumpAndSettle();
@@ -529,6 +533,16 @@ void main() {
           find.byKey(const Key('auth_password_field')), '123456');
       await tester.tap(find.text('Criar Conta e Entrar'));
       await tester.pumpAndSettle();
+
+      // Active GPS banner must stay hidden when location access is granted
+      expect(find.textContaining('Localização GPS ativa'), findsNothing);
+      expect(find.text('Ativar GPS'), findsNothing);
+
+      // Top-right refresh button triggers a fresh location + station query
+      final reqCountBeforeRefresh = mock.stationRequests.length;
+      await tester.tap(find.byTooltip('Atualizar localização e postos'));
+      await tester.pumpAndSettle();
+      expect(mock.stationRequests.length, greaterThan(reqCountBeforeRefresh));
 
       // Verify GPS request sent lat, lng, radius_km=50, limit=20 to backend
       final gpsRequest = mock.stationRequests.lastWhere(

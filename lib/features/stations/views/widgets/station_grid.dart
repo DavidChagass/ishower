@@ -90,28 +90,13 @@ class _StationGridState extends State<StationGrid> {
   Widget _buildLocationBanner(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final primaryBlue = isDark ? AppColors.buttonSky : AppColors.primary;
-    final textSub =
-        isDark ? AppColors.textSecondary : AppColors.lightTextSecondary;
     final snap = widget.locationSnapshot;
-    final hasCoords = snap?.hasCoordinates == true;
     final needsSettings = snap?.state == LocationPermissionState.deniedForever ||
         snap?.state == LocationPermissionState.serviceDisabled;
 
-    final IconData iconData = widget.isLoadingLocation
-        ? Icons.gps_not_fixed
-        : hasCoords
-            ? Icons.my_location
-            : Icons.location_off_outlined;
-    final Color accentColor = hasCoords
-        ? AppColors.statusAvailable
-        : widget.isLoadingLocation
-            ? primaryBlue
-            : AppColors.accentGold;
-
-    final String label = widget.isLoadingLocation
-        ? 'Buscando sua localização GPS...'
-        : snap?.statusMessage ??
-            'Ative o GPS para ordenar pela menor distância';
+    const Color accentColor = AppColors.accentGold;
+    final String label = snap?.statusMessage ??
+        'Ative o GPS para ordenar pela menor distância';
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -122,7 +107,7 @@ class _StationGridState extends State<StationGrid> {
       ),
       child: Row(
         children: [
-          Icon(iconData, size: 17, color: accentColor),
+          const Icon(Icons.location_off_outlined, size: 17, color: accentColor),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -146,18 +131,18 @@ class _StationGridState extends State<StationGrid> {
               child: const Text('Ajustes', style: TextStyle(fontSize: 11.5)),
             ),
           TextButton(
-            onPressed: widget.isLoadingLocation ? null : widget.onRequestLocation,
+            onPressed: widget.onRequestLocation,
             style: TextButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               minimumSize: const Size(0, 30),
               foregroundColor: primaryBlue,
             ),
             child: Text(
-              hasCoords ? 'Atualizar GPS' : 'Ativar GPS',
+              'Ativar GPS',
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w700,
-                color: widget.isLoadingLocation ? textSub : primaryBlue,
+                color: primaryBlue,
               ),
             ),
           ),
@@ -171,7 +156,12 @@ class _StationGridState extends State<StationGrid> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textSub =
         isDark ? AppColors.textSecondary : AppColors.lightTextSecondary;
-    final hasCoords = widget.locationSnapshot?.hasCoordinates == true;
+    final snap = widget.locationSnapshot;
+    final hasCoords = snap?.hasCoordinates == true;
+    final showMissingLocationBanner = !widget.isLoadingLocation &&
+        snap != null &&
+        snap.state != LocationPermissionState.granted &&
+        snap.state != LocationPermissionState.cachedOnly;
     final currentText = _searchController.text;
 
     final content = Column(
@@ -181,8 +171,10 @@ class _StationGridState extends State<StationGrid> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _buildLocationBanner(context),
-              const SizedBox(height: 8),
+              if (showMissingLocationBanner) ...[
+                _buildLocationBanner(context),
+                const SizedBox(height: 8),
+              ],
               TextField(
                 controller: _searchController,
                 onChanged: _handleSearchInput,
