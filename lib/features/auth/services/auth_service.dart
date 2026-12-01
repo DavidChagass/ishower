@@ -6,26 +6,6 @@ import '../../stations/services/api_service.dart';
 import '../../wallet/models/wallet_transaction.dart';
 import '../models/user_session.dart';
 
-class _LocalUserRecord {
-  final String name;
-  final String email;
-  final String password;
-  final String role;
-  final String? stationId;
-  final String? stationName;
-  final double balance;
-
-  const _LocalUserRecord({
-    required this.name,
-    required this.email,
-    required this.password,
-    required this.role,
-    this.stationId,
-    this.stationName,
-    this.balance = 150.0,
-  });
-}
-
 class AuthService {
   static const String _prefSessionKey = 'ishower_mobile_session_v1';
   static final AuthService _instance = AuthService._internal();
@@ -36,60 +16,6 @@ class AuthService {
   final ValueNotifier<UserSession?> sessionNotifier =
       ValueNotifier<UserSession?>(null);
   final ValueNotifier<int> walletVersion = ValueNotifier<int>(0);
-
-  final List<WalletTransaction> _localTransactions = [
-    WalletTransaction(
-      id: 'tx-welcome',
-      amountCents: 15000,
-      type: 'DEPOSIT_PIX',
-      referenceId: 'BONUS_BOAS_VINDAS',
-      createdAt: DateTime.now(),
-    ),
-  ];
-
-  final List<_LocalUserRecord> _localUsers = [
-    const _LocalUserRecord(
-      name: 'Carlos Caminhoneiro',
-      email: 'motorista@ishower.com',
-      password: '123456',
-      role: 'DRIVER',
-      balance: 150.0,
-    ),
-    const _LocalUserRecord(
-      name: 'Gerente Graal BR-381',
-      email: 'gerente.graal@ishower.com',
-      password: '123456',
-      role: 'PARTNER_MANAGER',
-      stationId: '11111111-1111-4111-8111-111111111111',
-      stationName: 'Posto Graal - BR 381',
-      balance: 0,
-    ),
-    const _LocalUserRecord(
-      name: 'Gerente Ipiranga Rota 26',
-      email: 'gerente.ipiranga@ishower.com',
-      password: '123456',
-      role: 'PARTNER_MANAGER',
-      stationId: '22222222-2222-4222-8222-222222222222',
-      stationName: 'Posto Ipiranga Rota 26',
-      balance: 0,
-    ),
-    const _LocalUserRecord(
-      name: 'Operador Graal BR-381',
-      email: 'operador.graal@ishower.com',
-      password: '123456',
-      role: 'PARTNER_OPERATOR',
-      stationId: '11111111-1111-4111-8111-111111111111',
-      stationName: 'Posto Graal - BR 381',
-      balance: 0,
-    ),
-    const _LocalUserRecord(
-      name: 'Administrador Geral',
-      email: 'admin@ishower.com',
-      password: '123456',
-      role: 'SUPER_ADMIN',
-      balance: 0,
-    ),
-  ];
 
   UserSession? get currentSession => sessionNotifier.value;
 
@@ -113,10 +39,15 @@ class AuthService {
       if (raw == null || raw.isEmpty) return;
       final parsed = jsonDecode(raw) as Map<String, dynamic>;
       final restored = UserSession.fromJson(parsed);
-      if (restored.email.isNotEmpty) {
-        sessionNotifier.value = restored;
-        await refreshSession();
+      if (restored.email.isEmpty ||
+          restored.token.isEmpty ||
+          restored.token.startsWith('local-') ||
+          restored.token.startsWith('offline-')) {
+        await prefs.remove(_prefSessionKey);
+        return;
       }
+      sessionNotifier.value = restored;
+      await refreshSession();
     } catch (_) {
       // Ignore invalid/unavailable storage
     }
@@ -124,9 +55,7 @@ class AuthService {
 
   Future<void> refreshSession({bool notifyWallet = false}) async {
     final current = sessionNotifier.value;
-    if (current == null ||
-        current.token.isEmpty ||
-        current.token.startsWith('local-')) {
+    if (current == null || current.token.isEmpty) {
       return;
     }
 
@@ -134,14 +63,13 @@ class AuthService {
     final snapshotUserId = current.userId;
 
     try {
-      final response = await http
-          .get(
-            Uri.parse('${ApiService.baseUrl}/auth/me'),
-            headers: {'Authorization': 'Bearer $snapshotToken'},
-          )
-          .timeout(const Duration(seconds: 3));
+      final response = await ApiService.sendRequest(
+        (client) => client.get(
+          Uri.parse('${ApiService.baseUrl}/auth/me'),
+          headers: {'Authorization': 'Bearer $snapshotToken'},
+        ),
+      );
 
-      // Se o usuário deslogou ou trocou de conta enquanto a requisição estava em andamento, ignora!
       final latest = sessionNotifier.value;
       if (latest == null ||
           latest.token != snapshotToken ||
@@ -150,7 +78,6 @@ class AuthService {
       }
 
       if (response.statusCode == 200) {
-        ApiService.isOfflineNotifier.value = false;
         final data = jsonDecode(response.body) as Map<String, dynamic>;
         data['token'] = snapshotToken;
         final refreshed = UserSession.fromJson(data);
@@ -159,9 +86,11 @@ class AuthService {
           walletVersion.value++;
         }
         await _persistSession(refreshed);
+      } else if (response.statusCode == 401) {
+        logout();
       }
     } catch (_) {
-      // Keep current session in memory if offline
+      // Keep current session in memory if backend is still waking up
     }
   }
 
@@ -175,55 +104,33 @@ class AuthService {
       throw Exception('Informe o e-mail/usuário e a senha.');
     }
 
+    http.Response response;
     try {
-      final response = await http
-          .post(
-            Uri.parse('${ApiService.baseUrl}/auth/login'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'email': cleanId, 'password': cleanPass}),
-          )
-          .timeout(const Duration(seconds: 3));
-
-      if (response.statusCode == 200) {
-        ApiService.isOfflineNotifier.value = false;
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
-        final session = UserSession.fromJson(data);
-        sessionNotifier.value = session;
-        await _persistSession(session);
-        return session;
-      } else if (response.statusCode == 401) {
-        throw Exception('E-mail ou senha inválidos.');
-      }
-    } catch (e) {
-      if (e.toString().contains('inválidos')) rethrow;
-      ApiService.isOfflineNotifier.value = true;
+      response = await ApiService.sendRequest(
+        (client) => client.post(
+          Uri.parse('${ApiService.baseUrl}/auth/login'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({'email': cleanId, 'password': cleanPass}),
+        ),
+      );
+    } catch (_) {
+      throw Exception(
+        'Não foi possível conectar ao back-end. Se ele estava inativo, aguarde alguns segundos e tente novamente.',
+      );
     }
 
-    final localMatch = _localUsers.where(
-      (u) =>
-          (u.email.toLowerCase() == cleanId ||
-              u.name.toLowerCase() == cleanId) &&
-          u.password == cleanPass,
-    );
-
-    if (localMatch.isEmpty) {
-      throw Exception('Usuário ou senha inválidos.');
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final session = UserSession.fromJson(data);
+      sessionNotifier.value = session;
+      await _persistSession(session);
+      return session;
+    } else if (response.statusCode == 401) {
+      throw Exception('E-mail ou senha inválidos.');
     }
 
-    final u = localMatch.first;
-    final session = UserSession(
-      userId: 'local-${u.email}',
-      name: u.name,
-      email: u.email,
-      role: u.role,
-      token: 'local-demo-token',
-      stationId: u.stationId,
-      stationName: u.stationName,
-      balance: u.balance,
-    );
-    sessionNotifier.value = session;
-    await _persistSession(session);
-    return session;
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    throw Exception((body['error'] ?? 'Falha ao entrar.').toString());
   }
 
   Future<UserSession> register({
@@ -239,195 +146,135 @@ class AuthService {
     if (cleanName.isEmpty || cleanEmail.isEmpty || cleanPass.isEmpty) {
       throw Exception('Preencha nome, e-mail e senha.');
     }
+    final atIdx = cleanEmail.indexOf('@');
+    if (atIdx <= 0 || !cleanEmail.substring(atIdx + 1).contains('.')) {
+      throw Exception('Informe um e-mail válido.');
+    }
+    if (cleanPass.length < 6) {
+      throw Exception('A senha deve ter pelo menos 6 caracteres.');
+    }
 
+    http.Response response;
     try {
-      final response = await http
-          .post(
-            Uri.parse('${ApiService.baseUrl}/auth/register'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'name': cleanName,
-              'email': cleanEmail,
-              'password': cleanPass,
-              if (cpf != null && cpf.trim().isNotEmpty) 'cpf': cpf.trim(),
-            }),
-          )
-          .timeout(const Duration(seconds: 3));
-
-      if (response.statusCode == 201 || response.statusCode == 200) {
-        ApiService.isOfflineNotifier.value = false;
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
-        final session = UserSession.fromJson(data);
-        sessionNotifier.value = session;
-        await _persistSession(session);
-        return session;
-      } else if (response.statusCode == 409) {
-        throw Exception('Este e-mail já está cadastrado.');
-      }
-    } catch (e) {
-      if (e.toString().contains('já está cadastrado')) rethrow;
-      ApiService.isOfflineNotifier.value = true;
+      response = await ApiService.sendRequest(
+        (client) => client.post(
+          Uri.parse('${ApiService.baseUrl}/auth/register'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'name': cleanName,
+            'email': cleanEmail,
+            'password': cleanPass,
+            if (cpf != null && cpf.trim().isNotEmpty) 'cpf': cpf.trim(),
+          }),
+        ),
+      );
+    } catch (_) {
+      throw Exception(
+        'Não foi possível conectar ao back-end para criar sua conta. Aguarde alguns segundos e tente novamente.',
+      );
     }
 
-    final exists = _localUsers.any((u) => u.email.toLowerCase() == cleanEmail);
-    if (exists) {
-      throw Exception('Este e-mail já está cadastrado.');
+    if (response.statusCode == 201 || response.statusCode == 200) {
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final session = UserSession.fromJson(data);
+      sessionNotifier.value = session;
+      await _persistSession(session);
+      return session;
+    } else if (response.statusCode == 409) {
+      throw Exception('Este e-mail ou CPF já está cadastrado.');
+    } else if (response.statusCode == 400) {
+      throw Exception(
+        'Dados inválidos. Informe nome, e-mail válido e senha com no mínimo 6 caracteres.',
+      );
     }
 
-    final newRecord = _LocalUserRecord(
-      name: cleanName,
-      email: cleanEmail,
-      password: cleanPass,
-      role: 'DRIVER',
-      balance: 150.0,
-    );
-    _localUsers.add(newRecord);
-
-    final session = UserSession(
-      userId: 'local-${DateTime.now().millisecondsSinceEpoch}',
-      name: cleanName,
-      email: cleanEmail,
-      role: 'DRIVER',
-      token: 'local-demo-token',
-      balance: 150.0,
-    );
-    sessionNotifier.value = session;
-    await _persistSession(session);
-    return session;
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    throw Exception((body['error'] ?? 'Falha ao criar conta.').toString());
   }
 
   Future<double> depositMockPix(double amount) async {
     final current = sessionNotifier.value;
-    if (current == null) {
-      throw Exception('Sessão não encontrada.');
+    if (current == null || current.token.isEmpty) {
+      throw Exception('Sessão não encontrada. Faça login novamente.');
     }
     final amountCents = (amount * 100).round();
     if (amountCents <= 0) {
       throw Exception('Valor de recarga inválido.');
     }
 
-    if (current.token.isNotEmpty && !current.token.startsWith('local-')) {
-      try {
-        final key = 'pix_${DateTime.now().microsecondsSinceEpoch}';
-        final response = await http
-            .post(
-              Uri.parse('${ApiService.baseUrl}/wallet/deposit'),
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer ${current.token}',
-                'Idempotency-Key': key,
-              },
-              body: jsonEncode({
-                'amount_cents': amountCents,
-                'gateway_reference': 'PIX_APP_RECARGA',
-              }),
-            )
-            .timeout(const Duration(seconds: 3));
-
-        if (response.statusCode == 200) {
-          ApiService.isOfflineNotifier.value = false;
-          final body = jsonDecode(response.body) as Map<String, dynamic>;
-          final newBalanceCents = (body['balance_cents'] as num?)?.toInt();
-          if (newBalanceCents != null) {
-            current.balance = newBalanceCents / 100.0;
-          } else {
-            current.balance += amount;
-          }
-          walletVersion.value++;
-          await _persistSession(current);
-          return current.balance;
-        }
-      } catch (_) {
-        ApiService.isOfflineNotifier.value = true;
-      }
+    http.Response response;
+    try {
+      final key = 'pix_${DateTime.now().microsecondsSinceEpoch}';
+      response = await ApiService.sendRequest(
+        (client) => client.post(
+          Uri.parse('${ApiService.baseUrl}/wallet/deposit'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ${current.token}',
+            'Idempotency-Key': key,
+          },
+          body: jsonEncode({
+            'amount_cents': amountCents,
+            'gateway_reference': 'PIX_APP_RECARGA',
+          }),
+        ),
+      );
+    } catch (_) {
+      throw Exception(
+        'Não foi possível conectar ao servidor para processar a recarga PIX. Tente novamente.',
+      );
     }
 
-    current.balance += amount;
-    _localTransactions.insert(
-      0,
-      WalletTransaction(
-        id: 'tx-pix-${DateTime.now().millisecondsSinceEpoch}',
-        amountCents: amountCents,
-        type: 'DEPOSIT_PIX',
-        referenceId: 'PIX_MOCKUP_RECARGA',
-        createdAt: DateTime.now(),
-      ),
-    );
-    walletVersion.value++;
-    await _persistSession(current);
-    return current.balance;
+    if (response.statusCode == 200) {
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final newBalanceCents = (body['balance_cents'] as num?)?.toInt();
+      if (newBalanceCents != null) {
+        current.balance = newBalanceCents / 100.0;
+      } else {
+        current.balance += amount;
+      }
+      walletVersion.value++;
+      await _persistSession(current);
+      return current.balance;
+    } else if (response.statusCode == 401) {
+      logout();
+      throw Exception('Sua sessão expirou. Entre novamente.');
+    }
+
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    throw Exception((body['error'] ?? 'Falha ao registrar recarga PIX.').toString());
   }
 
   Future<List<WalletTransaction>> fetchTransactions() async {
     final current = sessionNotifier.value;
-    if (current != null &&
-        current.token.isNotEmpty &&
-        !current.token.startsWith('local-')) {
-      try {
-        final response = await http
-            .get(
-              Uri.parse('${ApiService.baseUrl}/drivers/transactions'),
-              headers: {'Authorization': 'Bearer ${current.token}'},
-            )
-            .timeout(const Duration(seconds: 3));
-
-        if (response.statusCode == 200) {
-          ApiService.isOfflineNotifier.value = false;
-          final List<dynamic> data = jsonDecode(response.body);
-          return data
-              .whereType<Map<String, dynamic>>()
-              .map(WalletTransaction.fromJson)
-              .toList();
-        }
-      } catch (_) {
-        ApiService.isOfflineNotifier.value = true;
-      }
+    if (current == null || current.token.isEmpty) {
+      return [];
     }
-    return List.unmodifiable(_localTransactions);
-  }
 
-  void recordLocalUsage(double amount, String textCode) {
-    final current = sessionNotifier.value;
-    if (current == null) return;
-    current.balance = (current.balance - amount).clamp(0.0, 999999.0);
-    _localTransactions.insert(
-      0,
-      WalletTransaction(
-        id: 'tx-use-${DateTime.now().millisecondsSinceEpoch}',
-        amountCents: (amount * 100).round(),
-        type: 'VOUCHER_USAGE',
-        referenceId: 'BANHO_$textCode',
-        createdAt: DateTime.now(),
-      ),
-    );
-    walletVersion.value++;
-    _persistSession(current);
-  }
+    http.Response response;
+    try {
+      response = await ApiService.sendRequest(
+        (client) => client.get(
+          Uri.parse('${ApiService.baseUrl}/drivers/transactions'),
+          headers: {'Authorization': 'Bearer ${current.token}'},
+        ),
+      );
+    } catch (_) {
+      throw Exception('Não foi possível carregar o extrato no momento.');
+    }
 
-  void recordLocalRefund(double amount, String textCode) {
-    final current = sessionNotifier.value;
-    if (current == null) return;
-    current.balance += amount;
-    _localTransactions.insert(
-      0,
-      WalletTransaction(
-        id: 'tx-ref-${DateTime.now().millisecondsSinceEpoch}',
-        amountCents: (amount * 100).round(),
-        type: 'VOUCHER_REFUND',
-        referenceId: 'ESTORNO_$textCode',
-        createdAt: DateTime.now(),
-      ),
-    );
-    walletVersion.value++;
-    _persistSession(current);
-  }
+    if (response.statusCode == 200) {
+      final List<dynamic> data = jsonDecode(response.body);
+      return data
+          .whereType<Map<String, dynamic>>()
+          .map(WalletTransaction.fromJson)
+          .toList();
+    } else if (response.statusCode == 401) {
+      logout();
+      throw Exception('Sua sessão expirou. Entre novamente.');
+    }
 
-  void deductBalance(double amount) {
-    final current = sessionNotifier.value;
-    if (current == null) return;
-    current.balance = (current.balance - amount).clamp(0.0, 999999.0);
-    walletVersion.value++;
-    _persistSession(current);
+    throw Exception('Não foi possível carregar o extrato no momento.');
   }
 
   void logout() {

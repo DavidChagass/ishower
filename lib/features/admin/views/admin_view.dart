@@ -50,13 +50,26 @@ class _AdminViewState extends State<AdminView> {
 
   Future<void> _refreshData() async {
     setState(() => _loadingStations = true);
-    await _orderService.fetchOrders();
-    final stations = await _apiService.fetchAvailableStations();
-    if (!mounted) return;
-    setState(() {
-      _stations = stations;
-      _loadingStations = false;
-    });
+    try {
+      await _orderService.fetchOrders();
+      final stations = await _apiService.fetchAvailableStations();
+      if (!mounted) return;
+      setState(() {
+        _stations = stations;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: AppColors.statusBusy,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _loadingStations = false);
+      }
+    }
   }
 
   Future<void> _validateCode(String rawInput, {String? sourceLabel}) async {

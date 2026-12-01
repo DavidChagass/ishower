@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../../auth/services/auth_service.dart';
@@ -31,18 +30,6 @@ class OrderService {
     ordersVersion.value++;
   }
 
-  Map<String, String> _authHeaders({bool jsonContentType = false}) {
-    final headers = <String, String>{};
-    if (jsonContentType) {
-      headers['Content-Type'] = 'application/json';
-    }
-    final token = AuthService().currentSession?.token ?? '';
-    if (token.isNotEmpty && !token.startsWith('local-')) {
-      headers['Authorization'] = 'Bearer $token';
-    }
-    return headers;
-  }
-
   static String extractLookupCode(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
@@ -70,39 +57,36 @@ class OrderService {
   }
 
   Future<List<OrderModel>> fetchOrders() async {
+    http.Response response;
     try {
-      final response = await http
-          .get(
-            Uri.parse('${ApiService.baseUrl}/vouchers'),
-            headers: _authHeaders(),
-          )
-          .timeout(const Duration(seconds: 2));
-
-      if (response.statusCode == 200) {
-        ApiService.isOfflineNotifier.value = false;
-        final List<dynamic> data = jsonDecode(response.body);
-        final fetched = data
-            .whereType<Map<String, dynamic>>()
-            .map(OrderModel.fromJson)
-            .toList();
-        _orders
-          ..clear()
-          ..addAll(fetched);
-        _notifyChanged();
-      }
+      response = await ApiService.sendRequest(
+        (client) => client.get(
+          Uri.parse('${ApiService.baseUrl}/vouchers'),
+          headers: ApiService.buildAuthHeaders(),
+        ),
+      );
     } catch (_) {
-      ApiService.isOfflineNotifier.value = true;
+      return orders;
+    }
+
+    if (response.statusCode == 200) {
+      final List<dynamic> data = jsonDecode(response.body);
+      final fetched = data
+          .whereType<Map<String, dynamic>>()
+          .map(OrderModel.fromJson)
+          .toList();
+      _orders
+        ..clear()
+        ..addAll(fetched);
+      _notifyChanged();
+    } else if (response.statusCode == 401) {
+      AuthService().logout();
     }
     return orders;
   }
 
   void clearLocalOrders() {
     _orders.clear();
-    _notifyChanged();
-  }
-
-  void addOrder(OrderModel order) {
-    _orders.insert(0, order);
     _notifyChanged();
   }
 
@@ -114,7 +98,8 @@ class OrderService {
     String paymentMethod = 'wallet',
   }) async {
     if (!station.isAvailable) {
-      throw Exception('Este posto está temporariamente indisponível para reservas.');
+      throw Exception(
+          'Este posto está temporariamente indisponível para reservas.');
     }
 
     final session = AuthService().currentSession;
@@ -126,106 +111,82 @@ class OrderService {
           'Saldo insuficiente na carteira. Faça uma recarga PIX na aba Carteira ou selecione PIX Instantâneo.');
     }
 
+    http.Response response;
     try {
-      final response = await http
-          .post(
-            Uri.parse('${ApiService.baseUrl}/vouchers'),
-            headers: _authHeaders(jsonContentType: true),
-            body: jsonEncode({
-              'station_id': station.id,
-              'scheduled_time': scheduledTime,
-              'extras': extras,
-              'payment_method': paymentMethod,
-            }),
-          )
-          .timeout(const Duration(seconds: 3));
-
-      if (response.statusCode == 201 || response.statusCode == 200) {
-        ApiService.isOfflineNotifier.value = false;
-        final Map<String, dynamic> data = jsonDecode(response.body);
-        final created = OrderModel.fromJson(data);
-        _orders.removeWhere((o) => o.id == created.id);
-        _orders.insert(0, created);
-        _notifyChanged();
-        await AuthService().refreshSession(notifyWallet: true);
-        return created;
-      } else if (response.statusCode == 402) {
-        throw Exception(
-            'Saldo insuficiente na carteira iShower. Faça uma recarga PIX na aba Carteira.');
-      } else if (response.statusCode == 409) {
-        throw Exception(
-            'Este posto está temporariamente indisponível para reservas.');
-      } else if (response.statusCode == 401 || response.statusCode == 403) {
-        throw Exception('Sessão expirada ou sem permissão para reservar.');
-      }
-    } catch (e) {
-      final msg = e.toString();
-      if (msg.contains('Saldo insuficiente') ||
-          msg.contains('indisponível') ||
-          msg.contains('permissão')) {
-        rethrow;
-      }
-      ApiService.isOfflineNotifier.value = true;
+      response = await ApiService.sendRequest(
+        (client) => client.post(
+          Uri.parse('${ApiService.baseUrl}/vouchers'),
+          headers: ApiService.buildAuthHeaders(jsonContentType: true),
+          body: jsonEncode({
+            'station_id': station.id,
+            'scheduled_time': scheduledTime,
+            'extras': extras,
+            'payment_method': paymentMethod,
+          }),
+        ),
+      );
+    } catch (_) {
+      throw Exception(
+        'Não foi possível conectar ao servidor para concluir a reserva. Aguarde alguns instantes e tente novamente.',
+      );
     }
 
-    final random = Random();
-    final code = (100000 + random.nextInt(900000)).toString();
-    final fallbackId = DateTime.now().millisecondsSinceEpoch.toString();
-    final fallbackOrder = OrderModel(
-      id: fallbackId,
-      station: station,
-      qrCodeData: 'ISHOWER:V1:$fallbackId:$code',
-      textCode: code,
-      date: DateTime.now(),
-      totalPrice: totalPrice,
-      extras: extras,
-      scheduledTime: scheduledTime,
-      driverName: session?.name,
-    );
-    addOrder(fallbackOrder);
-    if (paymentMethod == 'wallet') {
-      AuthService().recordLocalUsage(totalPrice, code);
+    if (response.statusCode == 201 || response.statusCode == 200) {
+      final Map<String, dynamic> data = jsonDecode(response.body);
+      final created = OrderModel.fromJson(data);
+      _orders.removeWhere((o) => o.id == created.id);
+      _orders.insert(0, created);
+      _notifyChanged();
+      await AuthService().refreshSession(notifyWallet: true);
+      return created;
+    } else if (response.statusCode == 402) {
+      throw Exception(
+          'Saldo insuficiente na carteira iShower. Faça uma recarga PIX na aba Carteira.');
+    } else if (response.statusCode == 409) {
+      throw Exception(
+          'Este posto está temporariamente indisponível para reservas.');
+    } else if (response.statusCode == 401 || response.statusCode == 403) {
+      throw Exception('Sessão expirada ou sem permissão para reservar.');
     }
-    return fallbackOrder;
+
+    throw Exception('Não foi possível confirmar a reserva no momento.');
   }
 
   Future<OrderModel> cancelOrder(OrderModel target) async {
+    http.Response response;
     try {
-      final response = await http
-          .post(
-            Uri.parse('${ApiService.baseUrl}/vouchers/${target.id}/cancel'),
-            headers: _authHeaders(jsonContentType: true),
-          )
-          .timeout(const Duration(seconds: 3));
-
-      if (response.statusCode == 200) {
-        ApiService.isOfflineNotifier.value = false;
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
-        final updated = OrderModel.fromJson(data);
-        final idx = _orders.indexWhere((o) => o.id == updated.id);
-        if (idx >= 0) {
-          _orders[idx] = updated;
-        }
-        _notifyChanged();
-        await AuthService().refreshSession(notifyWallet: true);
-        return updated;
-      } else if (response.statusCode == 403) {
-        throw Exception('Você não possui permissão para cancelar esta reserva.');
-      } else if (response.statusCode == 409) {
-        throw Exception('Apenas reservas ativas podem ser canceladas.');
-      }
-    } catch (e) {
-      final msg = e.toString();
-      if (msg.contains('permissão') || msg.contains('reservas ativas')) {
-        rethrow;
-      }
-      ApiService.isOfflineNotifier.value = true;
+      response = await ApiService.sendRequest(
+        (client) => client.post(
+          Uri.parse('${ApiService.baseUrl}/vouchers/${target.id}/cancel'),
+          headers: ApiService.buildAuthHeaders(jsonContentType: true),
+        ),
+      );
+    } catch (_) {
+      throw Exception(
+        'Não foi possível conectar ao servidor para cancelar a reserva.',
+      );
     }
 
-    target.status = 'cancelado';
-    AuthService().recordLocalRefund(target.totalPrice, target.textCode);
-    _notifyChanged();
-    return target;
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final updated = OrderModel.fromJson(data);
+      final idx = _orders.indexWhere((o) => o.id == updated.id);
+      if (idx >= 0) {
+        _orders[idx] = updated;
+      }
+      _notifyChanged();
+      await AuthService().refreshSession(notifyWallet: true);
+      return updated;
+    } else if (response.statusCode == 403) {
+      throw Exception('Você não possui permissão para cancelar esta reserva.');
+    } else if (response.statusCode == 409) {
+      throw Exception('Apenas reservas ativas podem ser canceladas.');
+    } else if (response.statusCode == 401) {
+      AuthService().logout();
+      throw Exception('Sua sessão expirou. Entre novamente.');
+    }
+
+    throw Exception('Não foi possível cancelar a reserva no momento.');
   }
 
   Future<OrderValidationResult> validateOrderDetailed(String code) async {
@@ -237,94 +198,61 @@ class OrderService {
       );
     }
 
+    http.Response response;
     try {
-      final response = await http
-          .post(
-            Uri.parse('${ApiService.baseUrl}/scan/voucher'),
-            headers: _authHeaders(jsonContentType: true),
-            body: jsonEncode({'code': rawTrimmed}),
-          )
-          .timeout(const Duration(seconds: 3));
-
-      if (response.statusCode == 200) {
-        ApiService.isOfflineNotifier.value = false;
-        final Map<String, dynamic> data = jsonDecode(response.body);
-        if (data['voucher'] is Map<String, dynamic>) {
-          final validated =
-              OrderModel.fromJson(data['voucher'] as Map<String, dynamic>);
-          final idx = _orders.indexWhere(
-            (o) => o.id == validated.id || o.textCode == validated.textCode,
-          );
-          if (idx >= 0) {
-            _orders[idx] = validated;
-          } else {
-            _orders.insert(0, validated);
-          }
-          _notifyChanged();
-          return OrderValidationResult(order: validated);
-        }
-      } else if (response.statusCode == 403) {
-        return const OrderValidationResult(
-          errorMessage: 'Acesso negado: este voucher pertence a outro posto.',
-        );
-      } else if (response.statusCode == 404) {
-        return const OrderValidationResult(
-          errorMessage: 'Código não encontrado na base de reservas.',
-        );
-      } else if (response.statusCode == 409) {
-        await fetchOrders();
-        return const OrderValidationResult(
-          errorMessage: 'Este voucher já foi utilizado ou cancelado anteriormente.',
-        );
-      } else if (response.statusCode == 401) {
-        return const OrderValidationResult(
-          errorMessage: 'Sessão expirada. Faça login novamente.',
-        );
-      }
-    } catch (_) {
-      ApiService.isOfflineNotifier.value = true;
-    }
-
-    final local = validateOrder(cleanCode);
-    if (local != null) {
-      _notifyChanged();
-      return OrderValidationResult(order: local);
-    }
-    return const OrderValidationResult(
-      errorMessage: 'Código inválido, pertence a outro posto ou já foi utilizado.',
-    );
-  }
-
-  Future<OrderModel?> validateOrderAsync(String code) async {
-    final result = await validateOrderDetailed(code);
-    return result.order;
-  }
-
-  OrderModel? validateOrder(String code) {
-    final lookup = extractLookupCode(code);
-    final session = AuthService().currentSession;
-    try {
-      final order = _orders.firstWhere(
-        (o) =>
-            o.textCode == lookup ||
-            o.qrCodeData == code ||
-            o.qrCodeData == lookup ||
-            o.id == lookup,
+      response = await ApiService.sendRequest(
+        (client) => client.post(
+          Uri.parse('${ApiService.baseUrl}/scan/voucher'),
+          headers: ApiService.buildAuthHeaders(jsonContentType: true),
+          body: jsonEncode({'code': rawTrimmed}),
+        ),
       );
-      if (session != null &&
-          (session.role == 'PARTNER_MANAGER' ||
-              session.role == 'PARTNER_OPERATOR') &&
-          session.stationId != null &&
-          session.stationId != order.station.id) {
-        return null;
-      }
-      if (order.status == 'ativo') {
-        order.status = 'usado';
-        return order;
-      }
-      return null;
     } catch (_) {
-      return null;
+      return const OrderValidationResult(
+        errorMessage:
+            'Back-end indisponível para validar o código. Aguarde o servidor iniciar e tente novamente.',
+      );
     }
+
+    if (response.statusCode == 200) {
+      final Map<String, dynamic> data = jsonDecode(response.body);
+      if (data['voucher'] is Map<String, dynamic>) {
+        final validated =
+            OrderModel.fromJson(data['voucher'] as Map<String, dynamic>);
+        final idx = _orders.indexWhere(
+          (o) => o.id == validated.id || o.textCode == validated.textCode,
+        );
+        if (idx >= 0) {
+          _orders[idx] = validated;
+        } else {
+          _orders.insert(0, validated);
+        }
+        _notifyChanged();
+        return OrderValidationResult(order: validated);
+      }
+    } else if (response.statusCode == 403) {
+      return const OrderValidationResult(
+        errorMessage: 'Acesso negado: este voucher pertence a outro posto.',
+      );
+    } else if (response.statusCode == 404) {
+      return const OrderValidationResult(
+        errorMessage: 'Código não encontrado na base de reservas.',
+      );
+    } else if (response.statusCode == 409) {
+      await fetchOrders();
+      return const OrderValidationResult(
+        errorMessage:
+            'Este voucher já foi utilizado ou cancelado anteriormente.',
+      );
+    } else if (response.statusCode == 401) {
+      AuthService().logout();
+      return const OrderValidationResult(
+        errorMessage: 'Sessão expirada. Faça login novamente.',
+      );
+    }
+
+    return const OrderValidationResult(
+      errorMessage: 'Falha ao validar o código informado.',
+    );
   }
 }

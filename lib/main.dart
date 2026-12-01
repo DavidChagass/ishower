@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'core/theme/app_theme.dart';
 import 'features/auth/models/user_session.dart';
@@ -27,6 +28,7 @@ class _IShowerAppState extends State<IShowerApp> {
 
   Future<void> _bootstrap() async {
     await ApiService.init();
+    unawaited(ApiService.checkHealth());
     if (AuthService().currentSession == null) {
       await AuthService().restoreSession();
     }

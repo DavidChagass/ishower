@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/backend_status_banner.dart';
 import '../../../core/widgets/custom_primary_button.dart';
 import '../../stations/services/api_service.dart';
 import '../services/auth_service.dart';
@@ -64,13 +65,6 @@ class _AuthViewState extends State<AuthView> {
     }
   }
 
-  Future<void> _quickLogin(String email) async {
-    _emailController.text = email;
-    _passwordController.text = '123456';
-    setState(() => _isRegisterMode = false);
-    await _submit();
-  }
-
   Future<void> _openServerSettingsDialog() async {
     final urlController = TextEditingController(text: ApiService.baseUrl);
     final saved = await showDialog<bool>(
@@ -82,7 +76,7 @@ class _AuthViewState extends State<AuthView> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Informe o endereço do backend iShower na rede local (ex: http://192.168.0.10:3000/api/v1).',
+              'Informe o endereço do backend iShower (padrão: https://ishower-back.onrender.com/api/v1).',
               style: TextStyle(fontSize: 12.5),
             ),
             const SizedBox(height: 12),
@@ -90,7 +84,7 @@ class _AuthViewState extends State<AuthView> {
               controller: urlController,
               decoration: const InputDecoration(
                 labelText: 'URL da API',
-                hintText: 'http://localhost:3000/api/v1',
+                hintText: 'https://ishower-back.onrender.com/api/v1',
               ),
             ),
           ],
@@ -206,7 +200,12 @@ class _AuthViewState extends State<AuthView> {
                         textAlign: TextAlign.center,
                         style: TextStyle(fontSize: 13.5, color: textSecondary),
                       ),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 16),
+                      const ClipRRect(
+                        borderRadius: BorderRadius.all(Radius.circular(12)),
+                        child: BackendStatusBanner(),
+                      ),
+                      const SizedBox(height: 16),
                       Container(
                         padding: const EdgeInsets.all(20),
                         decoration: BoxDecoration(
@@ -303,9 +302,12 @@ class _AuthViewState extends State<AuthView> {
                               controller: _passwordController,
                               obscureText: true,
                               onSubmitted: (_) => _submit(),
-                              decoration: const InputDecoration(
+                              decoration: InputDecoration(
                                 labelText: 'Senha',
-                                prefixIcon: Icon(Icons.lock_outline),
+                                helperText: _isRegisterMode
+                                    ? 'Mínimo 6 caracteres'
+                                    : null,
+                                prefixIcon: const Icon(Icons.lock_outline),
                               ),
                             ),
                             const SizedBox(height: 18),
@@ -322,40 +324,6 @@ class _AuthViewState extends State<AuthView> {
                             ),
                           ],
                         ),
-                      ),
-                      const SizedBox(height: 22),
-                      Text(
-                        'Acesso rápido para demonstração (senha: 123456):',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 12, color: textSecondary),
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          ActionChip(
-                            avatar: const Icon(Icons.local_shipping_outlined, size: 16),
-                            label: const Text('Motorista'),
-                            onPressed: () => _quickLogin('motorista@ishower.com'),
-                          ),
-                          ActionChip(
-                            avatar: const Icon(Icons.storefront_outlined, size: 16),
-                            label: const Text('Gerente Graal'),
-                            onPressed: () => _quickLogin('gerente.graal@ishower.com'),
-                          ),
-                          ActionChip(
-                            avatar: const Icon(Icons.qr_code_scanner_outlined, size: 16),
-                            label: const Text('Operador Graal'),
-                            onPressed: () => _quickLogin('operador.graal@ishower.com'),
-                          ),
-                          ActionChip(
-                            avatar: const Icon(Icons.admin_panel_settings_outlined, size: 16),
-                            label: const Text('Admin Geral'),
-                            onPressed: () => _quickLogin('admin@ishower.com'),
-                          ),
-                        ],
                       ),
                     ],
                   ),

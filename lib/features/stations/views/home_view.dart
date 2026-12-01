@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/backend_status_banner.dart';
 import '../../auth/models/user_session.dart';
 import '../../auth/services/auth_service.dart';
 import '../../wallet/views/wallet_profile_view.dart';
@@ -114,45 +115,7 @@ class _HomeViewState extends State<HomeView> {
       ),
       body: Column(
         children: [
-          ValueListenableBuilder<bool>(
-            valueListenable: ApiService.isOfflineNotifier,
-            builder: (context, isOffline, _) {
-              if (!isOffline) return const SizedBox.shrink();
-              return Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                color: AppColors.accentGold.withValues(alpha: 0.14),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.cloud_off_outlined,
-                      size: 16,
-                      color: AppColors.accentGold,
-                    ),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: Text(
-                        'Modo demonstração offline (servidor indisponível)',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.accentGold,
-                        ),
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: _reloadStations,
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        minimumSize: const Size(0, 28),
-                      ),
-                      child: const Text('Reconectar', style: TextStyle(fontSize: 12)),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
+          BackendStatusBanner(onRetry: _reloadStations),
           Expanded(
             child: isStaff
                 ? AdminView(onStationsChanged: _reloadStations)
@@ -162,7 +125,40 @@ class _HomeViewState extends State<HomeView> {
                       if (snapshot.connectionState == ConnectionState.waiting) {
                         return const Center(child: CircularProgressIndicator());
                       } else if (snapshot.hasError) {
-                        return Center(child: Text('Erro: ${snapshot.error}'));
+                        final msg = snapshot.error
+                            .toString()
+                            .replaceFirst('Exception: ', '');
+                        return Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24.0),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.cloud_off_outlined,
+                                  size: 48,
+                                  color: AppColors.accentGold,
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  msg,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: isDark
+                                        ? AppColors.textSecondary
+                                        : AppColors.lightTextSecondary,
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                                ElevatedButton.icon(
+                                  onPressed: _reloadStations,
+                                  icon: const Icon(Icons.refresh, size: 18),
+                                  label: const Text('Tentar novamente'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
                       }
 
                       final stations = snapshot.data ?? [];

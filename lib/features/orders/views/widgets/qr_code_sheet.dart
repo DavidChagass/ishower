@@ -147,12 +147,43 @@ class QrCodeSheet extends StatelessWidget {
                     color: AppColors.accentGold,
                   ),
                   const SizedBox(width: 5),
-                  Text(
-                    'Tempo de banho: ${order.station.maxShowerMinutes} min · ${Formatters.formatCurrency(order.totalPrice)}',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: AppColors.accentGold,
-                      fontWeight: FontWeight.w700,
+                  Flexible(
+                    child: Text(
+                      'Tempo de banho: ${order.station.maxShowerMinutes} min · ${Formatters.formatCurrency(order.totalPrice)}',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.accentGold,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: AppColors.statusAvailableBackground,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.verified_outlined,
+                    size: 14,
+                    color: AppColors.statusAvailable,
+                  ),
+                  SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      'Pagamento validado em fase de testes (simulação)',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.statusAvailable,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],

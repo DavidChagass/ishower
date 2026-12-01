@@ -99,8 +99,12 @@ class _CheckoutViewState extends State<CheckoutView> {
       });
 
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Reserva confirmada! Dirija-se ao caixa ou catraca.'),
+        SnackBar(
+          content: Text(
+            _paymentMethod == 'pix'
+                ? 'Reserva confirmada! Pagamento PIX validado em fase de testes.'
+                : 'Reserva confirmada com saldo da carteira (validado em fase de testes).',
+          ),
           backgroundColor: AppColors.statusAvailable,
         ),
       );
@@ -367,7 +371,39 @@ class _CheckoutViewState extends State<CheckoutView> {
                 ),
               ),
             ),
-            const SizedBox(height: 22),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppColors.accentGold.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: AppColors.accentGold.withValues(alpha: 0.35),
+                ),
+              ),
+              child: const Row(
+                children: [
+                  Icon(
+                    Icons.verified_outlined,
+                    size: 18,
+                    color: AppColors.accentGold,
+                  ),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Ambiente de demonstração: pagamentos por Carteira e PIX são simulados e validados em fase de testes.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.accentGold,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [

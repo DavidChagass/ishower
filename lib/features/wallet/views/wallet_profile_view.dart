@@ -15,6 +15,7 @@ class _WalletProfileViewState extends State<WalletProfileView> {
   final AuthService _authService = AuthService();
   List<WalletTransaction> _transactions = [];
   bool _loading = true;
+  String? _errorMessage;
   bool _depositing = false;
 
   bool _isRefreshing = false;
@@ -50,6 +51,13 @@ class _WalletProfileViewState extends State<WalletProfileView> {
       setState(() {
         _transactions = txs;
         _loading = false;
+        _errorMessage = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _errorMessage = e.toString().replaceFirst('Exception: ', '');
       });
     } finally {
       _isRefreshing = false;
@@ -65,7 +73,7 @@ class _WalletProfileViewState extends State<WalletProfileView> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Recarga PIX de ${Formatters.formatCurrency(amount)} creditada na carteira!',
+            'Recarga PIX de ${Formatters.formatCurrency(amount)} creditada! Pagamento validado em fase de testes.',
           ),
           backgroundColor: AppColors.statusAvailable,
         ),
@@ -215,6 +223,38 @@ class _WalletProfileViewState extends State<WalletProfileView> {
                   'Adicione créditos instantaneamente para agilizar suas reservas nas paradas.',
                   style: TextStyle(fontSize: 12.5, color: textSecondary),
                 ),
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: AppColors.accentGold.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: AppColors.accentGold.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(
+                        Icons.verified_outlined,
+                        size: 16,
+                        color: AppColors.accentGold,
+                      ),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Recarga PIX simulada — transações validadas em fase de testes.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.accentGold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 const SizedBox(height: 14),
                 Wrap(
                   spacing: 10,
@@ -265,6 +305,30 @@ class _WalletProfileViewState extends State<WalletProfileView> {
             const Padding(
               padding: EdgeInsets.all(24),
               child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_errorMessage != null)
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: cardBg,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: borderCol),
+              ),
+              child: Column(
+                children: [
+                  Text(
+                    _errorMessage!,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: textSecondary),
+                  ),
+                  const SizedBox(height: 12),
+                  ElevatedButton.icon(
+                    onPressed: () => _refresh(syncSession: true),
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: const Text('Tentar novamente'),
+                  ),
+                ],
+              ),
             )
           else if (_transactions.isEmpty)
             Container(

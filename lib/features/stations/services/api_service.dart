@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -5,17 +6,33 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../auth/services/auth_service.dart';
 import '../models/station_model.dart';
 
+enum BackendConnectionStatus { online, checking, waking, offline }
+
 class ApiService {
   static const String _prefApiUrlKey = 'ishower_api_base_url_v1';
   static const String defaultBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://localhost:3000/api/v1',
+    defaultValue: 'https://ishower-back.onrender.com/api/v1',
   );
 
   static String _baseUrl = defaultBaseUrl;
   static String get baseUrl => _baseUrl;
 
-  static final ValueNotifier<bool> isOfflineNotifier = ValueNotifier<bool>(false);
+  static http.Client _client = http.Client();
+  static void setHttpClient(http.Client client) {
+    _client = client;
+  }
+
+  static void resetHttpClient() {
+    _client = http.Client();
+  }
+
+  static final ValueNotifier<BackendConnectionStatus> backendStatusNotifier =
+      ValueNotifier<BackendConnectionStatus>(BackendConnectionStatus.checking);
+  static final ValueNotifier<int> wakingSecondsNotifier = ValueNotifier<int>(0);
+
+  static int _pendingRequests = 0;
+  static Future<bool>? _inFlightHealthCheck;
 
   static Future<void> init() async {
     try {
@@ -57,13 +74,87 @@ class ApiService {
     }
   }
 
-  Map<String, String> _authHeaders({bool jsonContentType = false}) {
+  /// Executes an HTTP call while surfacing Render cold-start feedback via [backendStatusNotifier].
+  static Future<http.Response> sendRequest(
+    Future<http.Response> Function(http.Client client) requestFn, {
+    Duration slowAfter = const Duration(milliseconds: 2500),
+    Duration timeout = const Duration(seconds: 55),
+  }) async {
+    _pendingRequests++;
+    final startedAt = DateTime.now();
+    Timer? slowTimer;
+    Timer? tickTimer;
+
+    void markWaking() {
+      final elapsed = DateTime.now().difference(startedAt).inSeconds;
+      wakingSecondsNotifier.value = elapsed > 0 ? elapsed : 1;
+      backendStatusNotifier.value = BackendConnectionStatus.waking;
+    }
+
+    slowTimer = Timer(slowAfter, () {
+      markWaking();
+      tickTimer = Timer.periodic(const Duration(seconds: 1), (_) => markWaking());
+    });
+
+    try {
+      final response = await requestFn(_client).timeout(timeout);
+      backendStatusNotifier.value = BackendConnectionStatus.online;
+      wakingSecondsNotifier.value = 0;
+      return response;
+    } catch (e) {
+      if (_pendingRequests <= 1 || e is TimeoutException) {
+        backendStatusNotifier.value = BackendConnectionStatus.offline;
+      }
+      rethrow;
+    } finally {
+      _pendingRequests = (_pendingRequests - 1).clamp(0, 999);
+      slowTimer.cancel();
+      tickTimer?.cancel();
+    }
+  }
+
+  /// Pings `/health` to wake a hibernating backend and update global connection banners.
+  static Future<bool> checkHealth({bool force = false}) async {
+    if (!force && _inFlightHealthCheck != null) {
+      return _inFlightHealthCheck!;
+    }
+
+    if (backendStatusNotifier.value != BackendConnectionStatus.online) {
+      backendStatusNotifier.value = BackendConnectionStatus.checking;
+    }
+
+    late final Future<bool> checkFuture;
+    checkFuture = () async {
+      try {
+        final response = await sendRequest(
+          (client) => client.get(
+            Uri.parse('$baseUrl/health'),
+            headers: const {'Accept': 'application/json'},
+          ),
+          slowAfter: const Duration(milliseconds: 2000),
+          timeout: const Duration(seconds: 55),
+        );
+        return response.statusCode >= 200 && response.statusCode < 300;
+      } catch (_) {
+        return false;
+      } finally {
+        if (_inFlightHealthCheck == checkFuture) {
+          _inFlightHealthCheck = null;
+        }
+      }
+    }();
+
+    _inFlightHealthCheck = checkFuture;
+    return checkFuture;
+  }
+
+  static Map<String, String> buildAuthHeaders({bool jsonContentType = false}) {
     final headers = <String, String>{};
     if (jsonContentType) {
       headers['Content-Type'] = 'application/json';
     }
     final token = AuthService().currentSession?.token ?? '';
-    if (token.isNotEmpty && !token.startsWith('local-')) {
+    if (token.isNotEmpty) {
       headers['Authorization'] = 'Bearer $token';
     }
     return headers;
@@ -78,35 +169,33 @@ class ApiService {
             ? session.stationId
             : null;
 
+    http.Response response;
     try {
-      final response = await http
-          .get(
-            Uri.parse('$baseUrl/stations'),
-            headers: _authHeaders(),
-          )
-          .timeout(const Duration(seconds: 2));
-
-      if (response.statusCode == 200) {
-        isOfflineNotifier.value = false;
-        final List<dynamic> data = jsonDecode(response.body);
-        final stations = data
-            .whereType<Map<String, dynamic>>()
-            .map(Station.fromJson)
-            .toList();
-        if (scopedStationId != null && scopedStationId.isNotEmpty) {
-          return stations.where((s) => s.id == scopedStationId).toList();
-        }
-        return stations;
-      }
+      response = await sendRequest(
+        (client) => client.get(
+          Uri.parse('$baseUrl/stations'),
+          headers: buildAuthHeaders(),
+        ),
+      );
     } catch (_) {
-      isOfflineNotifier.value = true;
+      throw Exception(
+        'Não foi possível conectar ao servidor. Caso o back-end esteja inativo, aguarde alguns segundos e toque em Reconectar.',
+      );
     }
 
-    final fallback = _fallbackStations();
-    if (scopedStationId != null && scopedStationId.isNotEmpty) {
-      return fallback.where((s) => s.id == scopedStationId).toList();
+    if (response.statusCode == 200) {
+      final List<dynamic> data = jsonDecode(response.body);
+      final stations = data
+          .whereType<Map<String, dynamic>>()
+          .map(Station.fromJson)
+          .toList();
+      if (scopedStationId != null && scopedStationId.isNotEmpty) {
+        return stations.where((s) => s.id == scopedStationId).toList();
+      }
+      return stations;
     }
-    return fallback;
+
+    throw Exception('Não foi possível carregar os postos no momento.');
   }
 
   Future<Station> toggleStationAvailability(
@@ -135,122 +224,34 @@ class ApiService {
     if (active != null) payload['active'] = active;
     if (price != null) payload['price_cents'] = (price * 100).round();
 
+    http.Response response;
     try {
-      final response = await http
-          .put(
-            Uri.parse('$baseUrl/stations/${station.id}'),
-            headers: _authHeaders(jsonContentType: true),
-            body: jsonEncode(payload),
-          )
-          .timeout(const Duration(seconds: 3));
-
-      if (response.statusCode == 200) {
-        isOfflineNotifier.value = false;
-        final Map<String, dynamic> data = jsonDecode(response.body);
-        return Station.fromJson(data);
-      } else if (response.statusCode == 403) {
-        throw Exception('Sem permissão para alterar este posto.');
-      } else if (response.statusCode == 400) {
-        final body = jsonDecode(response.body) as Map<String, dynamic>;
-        throw Exception((body['error'] ?? 'Dados inválidos.').toString());
-      }
-    } catch (e) {
-      if (e.toString().contains('permissão') ||
-          e.toString().contains('Dados inválidos')) {
-        rethrow;
-      }
-      isOfflineNotifier.value = true;
+      response = await sendRequest(
+        (client) => client.put(
+          Uri.parse('$baseUrl/stations/${station.id}'),
+          headers: buildAuthHeaders(jsonContentType: true),
+          body: jsonEncode(payload),
+        ),
+      );
+    } catch (_) {
+      throw Exception(
+        'Sem conexão com o servidor para salvar o posto. Aguarde alguns segundos e tente novamente.',
+      );
     }
 
-    return Station(
-      id: station.id,
-      name: station.name,
-      address: station.address,
-      distance: station.distance,
-      price: price ?? station.price,
-      isAvailable: active ?? station.isAvailable,
-      lat: station.lat,
-      lng: station.lng,
-      operatingHours: station.operatingHours,
-      maxShowerMinutes: station.maxShowerMinutes,
-      cleaningDuration: station.cleaningDuration,
-      availableTimeSlots: station.availableTimeSlots,
-      services: station.services,
-    );
-  }
+    if (response.statusCode == 200) {
+      final Map<String, dynamic> data = jsonDecode(response.body);
+      return Station.fromJson(data);
+    } else if (response.statusCode == 401) {
+      AuthService().logout();
+      throw Exception('Sua sessão expirou. Entre novamente.');
+    } else if (response.statusCode == 403) {
+      throw Exception('Sem permissão para alterar este posto.');
+    } else if (response.statusCode == 400) {
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      throw Exception((body['error'] ?? 'Dados inválidos.').toString());
+    }
 
-  List<Station> _fallbackStations() {
-    const defaultServices = [
-      StationServiceItem(
-        id: 'srv-toalha',
-        name: 'Toalha',
-        description: 'Toalha de banho higienizada',
-        priceCents: 500,
-      ),
-      StationServiceItem(
-        id: 'srv-sabonete',
-        name: 'Sabonete',
-        description: 'Sabonete individual',
-        priceCents: 200,
-      ),
-    ];
-
-    return [
-      Station(
-        id: '11111111-1111-4111-8111-111111111111',
-        name: 'Posto Graal - BR 381',
-        address: 'Rodovia Fernão Dias, Km 45 - Betim/MG',
-        distance: 2.5,
-        price: 15.00,
-        isAvailable: true,
-        lat: -19.9554,
-        lng: -44.0445,
-        operatingHours: '24 Horas',
-        maxShowerMinutes: 25,
-        cleaningDuration: '25 - 40 min',
-        availableTimeSlots: const [
-          '06:00', '07:00', '08:00', '09:00', '10:00', '11:00',
-          '13:00', '14:00', '15:00', '16:00', '17:00', '18:00',
-          '19:00', '20:00', '21:00', '22:00'
-        ],
-        services: defaultServices,
-      ),
-      Station(
-        id: '22222222-2222-4222-8222-222222222222',
-        name: 'Posto Ipiranga Rota 26',
-        address: 'Av. Amazonas, 4500 - Contagem/MG',
-        distance: 5.0,
-        price: 12.50,
-        isAvailable: true,
-        lat: -19.9333,
-        lng: -43.9711,
-        operatingHours: '05:00 - 23:00',
-        maxShowerMinutes: 25,
-        cleaningDuration: '25 - 40 min',
-        availableTimeSlots: const [
-          '07:00', '08:00', '09:00', '11:00', '13:00', '14:00',
-          '16:00', '17:00', '18:00', '19:00', '21:00', '22:00'
-        ],
-        services: defaultServices,
-      ),
-      Station(
-        id: '33333333-3333-4333-8333-333333333333',
-        name: 'Posto Petrobras - Parada Certa',
-        address: 'Anel Rodoviário, Km 12 - Belo Horizonte/MG',
-        distance: 8.2,
-        price: 20.00,
-        isAvailable: false,
-        lat: -19.8967,
-        lng: -43.9482,
-        operatingHours: '06:00 - 22:00',
-        maxShowerMinutes: 25,
-        cleaningDuration: '25 - 40 min',
-        availableTimeSlots: const [
-          '09:00', '10:00', '14:00', '15:00', '17:00', '18:00',
-          '20:00', '21:00'
-        ],
-        services: defaultServices,
-      ),
-    ];
+    throw Exception('Não foi possível atualizar o posto.');
   }
 }

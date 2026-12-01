@@ -24,6 +24,7 @@ class _SchedulesViewState extends State<SchedulesView> {
   final ApiService _apiService = ApiService();
   List<Station> _stations = [];
   bool _isLoading = true;
+  String? _errorMessage;
   Station? _selectedStation;
 
   int _selectedDayIndex = 0;
@@ -63,8 +64,15 @@ class _SchedulesViewState extends State<SchedulesView> {
   }
 
   Future<void> _loadStations() async {
-    final list = await _apiService.fetchAvailableStations();
     if (mounted) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
+    try {
+      final list = await _apiService.fetchAvailableStations();
+      if (!mounted) return;
       setState(() {
         _stations = list;
         _isLoading = false;
@@ -80,6 +88,12 @@ class _SchedulesViewState extends State<SchedulesView> {
           );
         }
       });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      });
     }
   }
 
@@ -90,14 +104,41 @@ class _SchedulesViewState extends State<SchedulesView> {
 
     final bodyContent = _isLoading
         ? const Center(child: CircularProgressIndicator())
-        : _stations.isEmpty
-            ? const Center(child: Text('Nenhum posto encontrado'))
-            : Column(
-                children: [
-                  Expanded(child: _buildContent(isDark)),
-                  if (_selectedStation != null) _buildBottomBar(isDark),
-                ],
-              );
+        : _errorMessage != null
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.cloud_off_outlined,
+                        size: 44,
+                        color: AppColors.accentGold,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        _errorMessage!,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 16),
+                      ElevatedButton.icon(
+                        onPressed: _loadStations,
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: const Text('Tentar novamente'),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            : _stations.isEmpty
+                ? const Center(child: Text('Nenhum posto encontrado'))
+                : Column(
+                    children: [
+                      Expanded(child: _buildContent(isDark)),
+                      if (_selectedStation != null) _buildBottomBar(isDark),
+                    ],
+                  );
 
     if (widget.embedded) {
       return bodyContent;
