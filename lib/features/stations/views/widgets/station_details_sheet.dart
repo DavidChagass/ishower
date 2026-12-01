@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/formatters.dart';
+import '../../../../core/utils/map_launcher.dart';
 import '../../../../core/widgets/custom_primary_button.dart';
 import '../../models/station_model.dart';
 import '../../../orders/views/checkout_view.dart';
@@ -247,7 +248,35 @@ class StationDetailsSheet extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () => MapLauncher.openLocation(
+                  context,
+                  name: station.name,
+                  address: station.address,
+                  lat: station.lat,
+                  lng: station.lng,
+                ),
+                icon: Icon(Icons.directions_outlined, size: 18, color: primaryBlue),
+                label: Text(
+                  'Abrir no Mapa / Traçar Rota',
+                  style: TextStyle(
+                    color: primaryBlue,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+                  side: BorderSide(color: primaryBlue.withValues(alpha: 0.65)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
             Row(
               children: [
                 Expanded(

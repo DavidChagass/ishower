@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ishower/core/theme/app_theme.dart';
+import 'package:ishower/core/utils/map_launcher.dart';
 import 'package:ishower/features/auth/services/auth_service.dart';
 import 'package:ishower/features/orders/services/order_service.dart';
 import 'package:ishower/features/stations/services/api_service.dart';
@@ -220,6 +221,7 @@ void main() {
   });
 
   tearDown(() {
+    MapLauncher.testUrlLauncher = null;
     ApiService.resetHttpClient();
     ApiService.backendStatusNotifier.value = BackendConnectionStatus.online;
     ApiService.wakingSecondsNotifier.value = 0;
@@ -292,10 +294,26 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
 
-      // Checkout shows test-phase payment alert and QR code sheet displays notice
+      // Tap station card -> open details sheet -> launch native Maps route
+      final launchedUris = <Uri>[];
+      MapLauncher.testUrlLauncher = (uri) async {
+        launchedUris.add(uri);
+        return true;
+      };
+
       await tester.tap(find.byIcon(Icons.shower_outlined));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Reservar').first);
+      await tester.tap(find.text('Posto Graal - BR 381').first);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Abrir no Mapa / Traçar Rota'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Abrir no Mapa / Traçar Rota'));
+      await tester.pumpAndSettle();
+      expect(launchedUris, hasLength(1));
+      expect(launchedUris.first.toString(), contains('-19.9554'));
+
+      // Checkout from sheet -> verify test-phase payment alert -> QR code sheet + maps link
+      await tester.tap(find.text('Reservar').last);
       await tester.pumpAndSettle();
       expect(find.textContaining('validados em fase de testes'), findsOneWidget);
       await tester.drag(find.byType(SingleChildScrollView), const Offset(0, -350));
@@ -306,9 +324,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('Pagamento validado em fase de testes'), findsWidgets);
 
+      await tester.ensureVisible(find.text('Como chegar ao posto (Mapas)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Como chegar ao posto (Mapas)'));
+      await tester.pumpAndSettle();
+      expect(launchedUris, hasLength(2));
+
       await tester.ensureVisible(find.text('Fechar'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Fechar'));
+      await tester.pumpAndSettle();
+
+      // Dismiss purchase SnackBar before tapping AppBar icons
+      await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
 
       // Logout returns cleanly to AuthView
@@ -374,4 +402,39 @@ void main() {
       expect(find.text('Posto Ipiranga Rota 26'), findsOneWidget);
     },
   );
+
+  test('MapLauncher builds Android geo, iOS Apple Maps, and Web/fallback URIs', () {
+    final androidUris = MapLauncher.buildMapUris(
+      name: 'Posto Graal',
+      address: 'BR-381 Km 45',
+      lat: -19.9554,
+      lng: -44.0445,
+      platformOverride: TargetPlatform.android,
+      isWebOverride: false,
+    );
+    expect(androidUris.first.scheme, 'geo');
+    expect(androidUris.first.path, '-19.9554,-44.0445');
+    expect(androidUris.last.host, 'www.google.com');
+
+    final iosUris = MapLauncher.buildMapUris(
+      name: 'Posto Graal',
+      address: 'BR-381 Km 45',
+      lat: -19.9554,
+      lng: -44.0445,
+      platformOverride: TargetPlatform.iOS,
+      isWebOverride: false,
+    );
+    expect(iosUris.first.host, 'maps.apple.com');
+    expect(iosUris.last.host, 'www.google.com');
+
+    final webUris = MapLauncher.buildMapUris(
+      name: 'Posto Sem Coord',
+      address: 'Av. Amazonas, 4500',
+      lat: 0,
+      lng: 0,
+      isWebOverride: true,
+    );
+    expect(webUris.single.host, 'www.google.com');
+    expect(webUris.single.queryParameters['destination'], contains('Av. Amazonas'));
+  });
 }

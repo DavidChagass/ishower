@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/formatters.dart';
+import '../../../../core/utils/map_launcher.dart';
 import '../../../../core/widgets/custom_primary_button.dart';
 import '../../models/order_model.dart';
 
@@ -200,7 +201,32 @@ class QrCodeSheet extends StatelessWidget {
                 ),
               ),
             ],
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () => MapLauncher.openLocation(
+                  context,
+                  name: order.station.name,
+                  address: order.station.address,
+                  lat: order.station.lat,
+                  lng: order.station.lng,
+                ),
+                icon: Icon(Icons.directions_outlined, size: 17, color: primaryBlue),
+                label: Text(
+                  'Como chegar ao posto (Mapas)',
+                  style: TextStyle(color: primaryBlue, fontWeight: FontWeight.w700),
+                ),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 12),
+                  side: BorderSide(color: primaryBlue.withValues(alpha: 0.6)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
             if (order.isActive && onCancel != null) ...[
               SizedBox(
                 width: double.infinity,
